@@ -59,9 +59,15 @@ label{display:flex;flex-direction:column;gap:4px;font-size:var(--fs-body)}
 .newp-form input,.newp-form input:focus,.newp-form input:focus-visible{flex:1;min-width:0;border:0;border-radius:0;padding:0;font:inherit;line-height:inherit;background:transparent;outline:none;box-shadow:none;caret-color:var(--accent)}
 .newp-form input::placeholder{color:var(--faint)}
 .newp-note{margin:0;padding:0 8px 12px 28px;color:var(--muted);font-size:var(--fs-small)}
-.ex{margin-top:32px}.ex h2{margin:0 0 2px}.ex-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-top:10px}
-.ex-card{display:block;color:inherit;text-decoration:none;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--bg)}.ex-card:hover{border-color:var(--line-strong)}
-.ex-card img{display:block;width:100%;aspect-ratio:1200/630;object-fit:cover;background:var(--view-mid)}.ex-card b{display:block;padding:9px 12px 0;font-weight:600}.ex-card span{display:block;padding:1px 12px 11px;color:var(--muted);font-size:var(--fs-small)}
+.ex{margin-top:36px}.ex h2,.project-head h2{font-size:var(--fs-title);letter-spacing:-.02em;margin:0}
+.ex-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:12px}
+.ex-card{display:block;background:var(--bg);border:1px solid var(--line);border-radius:12px;overflow:hidden;text-decoration:none;color:inherit}
+.ex-card:hover{border-color:var(--line-strong);box-shadow:0 3px 14px color-mix(in srgb,var(--shadow) 35%,transparent)}
+.ex-card img{display:block;width:100%;aspect-ratio:1200/630;object-fit:cover;background:var(--view-mid)}
+.ex-copy{display:block;border-top:1px solid var(--line);padding:12px 14px 15px}
+.ex-copy b{display:flex;align-items:center;justify-content:space-between;gap:4px;font-weight:600}
+.ex-copy svg{color:var(--muted);flex:none}.ex-card:hover svg{color:var(--link)}
+.ex-copy span{display:block;margin-top:4px;font-size:var(--fs-small);color:var(--secondary)}
 .sect{margin-top:28px}.sect h2{margin:0 0 2px}.hint{color:var(--muted);font-size:var(--fs-small);margin:0 0 8px}
 .list{display:flex;flex-direction:column;border-top:1px solid var(--line)}
 .item{display:grid;grid-template-columns:minmax(120px,auto) 1fr auto;align-items:center;gap:16px;padding:10px 8px;border-bottom:1px solid var(--line);min-height:44px}
@@ -71,31 +77,57 @@ label{display:flex;flex-direction:column;gap:4px;font-size:var(--fs-body)}
 button.small{padding:3px 10px;font-size:var(--fs-small)}
 .guestbar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);padding:6px 14px;border-radius:999px;background:var(--warn-bg);border:1px solid var(--warn-fill);color:var(--warn);font-size:var(--fs-small);font-weight:500;white-space:nowrap;box-shadow:0 2px 8px var(--shadow)}
 body:has(.guestbar) main{padding-bottom:64px}
-.start{background:var(--panel);border-bottom:1px solid var(--line)}
-.start>div{max-width:860px;margin:0 auto;padding:28px 16px 30px}.start h2{font-size:var(--fs-title);margin:0 0 6px}
-.start .ex{margin-top:26px}.start .ex h2{font-size:var(--fs-body);margin:0}
+.welcome,.setup,.ex{--secondary:color-mix(in srgb,var(--muted) 77%,var(--text))}
+.welcome{background:var(--panel)}.welcome header{background:var(--bg)}
+.welcome main{max-width:900px;padding:48px 20px 46px}
+.welcome h1{margin:0;font-size:clamp(26px,4vw,32px);line-height:1.17;font-weight:600;letter-spacing:-.025em;text-wrap:balance}
+.intro{color:var(--secondary);font-size:15px;margin:10px 0 22px;text-wrap:pretty}
+.project-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;margin:34px 0 12px}
+.guest-note{margin:0;color:var(--secondary);font-size:var(--fs-small)}
+.welcome .plist{border-color:var(--line-strong)}.welcome .newp{border:0}
+.welcome .newp summary{padding-left:0;color:var(--secondary)}
+.welcome .newp summary:hover{color:var(--text)}
+.welcome .newp-form{padding-left:0}.welcome .newp-form input{background:transparent}
+.welcome .foot a{color:var(--secondary)}
 .foot{text-align:center;font-size:var(--fs-small);padding:0 16px 24px}.foot a{color:var(--muted)}.legal{max-width:680px}.legal ul{padding-left:20px}.legal li{margin:4px 0}
-.setup{margin-top:14px;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);overflow:hidden}
-.setup .compose{padding:16px 18px 12px}
-.compose textarea{display:block;resize:vertical;min-height:54px;width:100%;font:inherit;line-height:1.55;background:transparent;color:inherit;border:0;padding:2px;margin:0 0 10px}
-.compose textarea:focus-visible{outline:2px solid var(--focus);outline-offset:3px;border-radius:4px}
-.compose .actions,.methods{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.compose .actions{gap:12px}
-.compose .preview{margin-top:10px}
-.compose .hint{flex:1 1 240px}
-.methods .copyfield span{white-space:normal;overflow-wrap:anywhere}
-.actions button{display:inline-flex;align-items:center;gap:7px}
-.actions .copied{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
-.setup summary{cursor:pointer;color:var(--link);font-size:var(--fs-small);width:fit-content}
-.setup pre{font-size:var(--fs-small);font-family:inherit;word-break:normal;overflow-wrap:anywhere;margin:10px 0 0;user-select:all}
-.setup .notes{margin:0;padding:12px 18px;border-top:1px solid var(--line);font-size:var(--fs-small);background:var(--panel)}
-.methods{margin-top:8px;gap:6px 16px}
-.methods details[open]{flex-basis:100%}
-.methods p{margin:8px 0}.methods .copyfield{background:var(--bg)}
-.agentbtns{display:inline-flex;gap:6px;flex-wrap:wrap}
-.agenthint{margin:0;color:var(--muted)}.agenthint b{font-weight:500;color:var(--text)}
-.setup .hint{margin:0}.setup .copy-failure{color:var(--warn);margin:8px 0 0}
-@media(max-width:600px){header nav{gap:10px;font-size:var(--fs-small)}header{padding:0 10px;gap:6px}.compose textarea{font-size:16px;min-height:82px}.setup .compose,.setup .notes{padding:12px}.methods{gap:9px 14px}}
+.setup{margin-top:14px}
+.compose{padding:18px 18px 14px;border:1px solid var(--line-strong);border-radius:14px;background:var(--bg);box-shadow:0 2px 6px color-mix(in srgb,var(--shadow) 24%,transparent)}
+.compose:has(textarea:focus){border-color:var(--accent);box-shadow:0 0 0 3px var(--focus)}
+.compose textarea{display:block;resize:vertical;min-height:58px;width:100%;font:16px/1.5 var(--sans);background:transparent;color:inherit;border:0;outline:none;padding:0;margin:0 0 12px}
+@supports(field-sizing:content){.compose textarea{field-sizing:content;resize:none;max-height:40vh}}
+.compose .actions{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.compose .actions button.primary{display:inline-flex;align-items:center;gap:8px;padding:8px 15px;font-weight:600}
+.compose button.primary.copied{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
+.setup summary,.compose button.preview{display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--secondary);font-size:var(--fs-small);border:0;background:none;padding:6px 0}
+.setup summary::-webkit-details-marker{display:none}
+.setup summary:hover,.compose button.preview:hover,.compose button.preview[aria-expanded=true]{color:var(--text)}
+.setup summary svg{transition:transform .15s}.setup details[open] summary svg{transform:rotate(180deg)}
+.setup pre{font:var(--fs-small)/1.65 var(--sans);word-break:normal;overflow-wrap:anywhere;margin:14px 0 0;user-select:all}
+.setup .notes{display:grid;margin:6px 2px 0;font-size:var(--fs-small);color:var(--secondary)}
+.notes>span,.notes details{grid-area:1/1}
+.notes>span{align-self:start;justify-self:start;padding-top:6px}
+.notes summary{display:flex;width:fit-content;margin-left:auto}
+.notes details{min-width:0}
+.methods{padding:16px 0 4px;display:grid;grid-template-columns:1fr 1fr;gap:24px;color:var(--text)}
+.methods p{margin:4px 0 10px;color:var(--secondary)}
+.methods .copyfield{background:var(--bg);width:100%;justify-content:space-between}.methods .copyfield span{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.agentbtns{display:inline-flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.agenthint b{font-weight:500;color:var(--text)}
+.setup .copy-failure{color:var(--warn);margin:8px 0 0}
+@media(max-width:680px){
+  header nav{gap:10px;font-size:var(--fs-small)}header{padding:0 14px;gap:6px}
+  .welcome main{padding:30px 16px 32px}.intro{margin:10px 0 18px;font-size:14px}
+  .compose{padding:14px}.compose textarea{min-height:76px;resize:none;field-sizing:content}
+  .compose .actions button.primary{min-height:40px;padding:8px 12px}.compose button.preview{min-height:40px}
+  .setup .notes{display:block;margin-top:9px}.notes>span{display:block;margin-top:2px;padding-top:0}
+  .notes summary{padding:8px 0;margin-left:0}.methods{grid-template-columns:minmax(0,1fr);gap:18px;padding-top:6px}
+  .ex,.project-head{margin-top:26px}.ex-grid{grid-template-columns:1fr;gap:10px}
+  .ex-card{display:grid;grid-template-columns:32% 1fr;align-items:stretch}
+  .ex-card img{height:100%;object-fit:contain;background:var(--bg)}
+  .ex-copy{border-top:none;border-left:1px solid var(--line);padding:10px 12px}
+  .ex-copy span{margin-top:3px;line-height:1.4}
+}
+@media(max-width:360px){.compose .actions button.primary{font-size:13px;padding:6px 10px}.preview svg{display:none}}
 .copyfield{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;padding:5px 10px;border:1px solid var(--line-strong);border-radius:7px;background:var(--bg);color:var(--text);font:13px var(--mono);cursor:pointer}
 .copyfield:hover{border-color:var(--faint)}.copyfield:focus-visible{box-shadow:0 0 0 3px var(--focus)}
 .copyfield span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.copyfield.wrap{justify-content:space-between}.copyfield.wrap span{white-space:normal;word-break:break-all}
@@ -108,14 +140,14 @@ body:has(.guestbar) main{padding-bottom:64px}
 
 const LOGO = `<svg width="22" height="22" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#23344a"/><path d="M325.4 222.0 L274.5 253.8" stroke="#e0a45a" stroke-width="13" stroke-linecap="round"/><ellipse cx="234.7" cy="278.7" rx="47.0" ry="26.0" transform="rotate(148 234.7 278.7)" fill="#e0a45a"/><path d="M325.4 222.0 L267.2 207.5" stroke="#e0a45a" stroke-width="13" stroke-linecap="round"/><ellipse cx="221.6" cy="196.1" rx="47.0" ry="26.0" transform="rotate(194 221.6 196.1)" fill="#e0a45a"/><path d="M325.4 222.0 L295.4 170.0" stroke="#e0a45a" stroke-width="13" stroke-linecap="round"/><ellipse cx="271.9" cy="129.3" rx="47.0" ry="26.0" transform="rotate(240 271.9 129.3)" fill="#e0a45a"/><path d="M336 452 Q323.5 257.0 323 62" fill="none" stroke="#8fc46a" stroke-width="32" stroke-linecap="round"/></svg>`;
 
-export function layout(title: string, body: Html | string, user?: User | null, strip: Html | string = ""): string {
+export function layout(title: string, body: Html | string, user?: User | null, welcome = false): string {
   const nav = user
     ? html`<nav>${user.agent && title === "Projects" ? html`<a href="/start">Set up agent</a>` : ""}<a href="/settings">Settings</a>${user.guest ? html`<a class="button primary" href="/auth/login">Sign in</a>` : ""}</nav>`
     : html`<nav><a class="button" href="/auth/login">Sign in</a></nav>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · Tule</title><link rel="icon" href="/favicon.svg"><style>${CSS}</style></head>
-<body><header><a class="brand" href="/">${LOGO}tule</a>${nav}</header>${strip}<main><h1>${esc(title)}</h1>${body}</main><footer class="foot"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer>${
-    user?.guest ? `<div class="guestbar">Guest projects are deleted after a day.</div>` : ""
+<body${welcome ? ' class="welcome"' : ""}><header><a class="brand" href="/">${LOGO}tule</a>${nav}</header><main>${welcome ? "" : `<h1>${esc(title)}</h1>`}${body}</main><footer class="foot"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer>${
+    user?.guest && !welcome ? `<div class="guestbar">Guest projects are deleted after a day.</div>` : ""
   }<script>${NEWP_JS}</script></body></html>`;
 }
 
@@ -132,6 +164,13 @@ document.querySelectorAll(".setup").forEach(card=>{
     copy.classList.remove("copied");
     card.querySelector(".copy-failure").hidden=true;
   };
+  const toggle=card.querySelector(".preview");
+  const show=open=>{
+    preview.hidden=!open;
+    toggle.setAttribute("aria-expanded",String(open));
+    toggle.querySelector("span").textContent=open?"Hide prompt":"Preview prompt";
+  };
+  toggle.addEventListener("click",()=>show(preview.hidden));
   task.addEventListener("input",update);
   update();
 });
@@ -152,7 +191,7 @@ document.addEventListener("click",async(e)=>{
   try{await navigator.clipboard.writeText(b.dataset.copy)}
   catch{
     const field=prompt?card.querySelector("pre"):b.querySelector("span");
-    if(prompt){field.parentElement.open=true;card.querySelector(".copy-failure").hidden=false}
+    if(prompt){if(field.hidden)card.querySelector(".preview").click();card.querySelector(".copy-failure").hidden=false}
     if(field){const r=document.createRange();r.selectNodeContents(field);const s=window.getSelection();s.removeAllRanges();s.addRange(r)}
     return;
   }
@@ -168,38 +207,27 @@ document.addEventListener("click",async(e)=>{
 document.addEventListener("click",(e)=>{const s=e.target.closest?.(".newp summary");if(s){e.preventDefault();s.parentElement.open=true;s.parentElement.querySelector("input")?.focus()}});
 document.addEventListener("keydown",(e)=>{const d=e.key==="Escape"&&e.target.closest?.(".newp");if(d){e.target.value="";d.open=false;d.querySelector("summary").focus()}})`;
 
-export function page(title: string, body: Html | string, status = 200, user?: User | null, strip: Html | string = ""): Response {
-  return new Response(layout(title, body, user, strip), {
+export function page(title: string, body: Html | string, status = 200, user?: User | null, welcome = false): Response {
+  return new Response(layout(title, body, user, welcome), {
     status,
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY" },
   });
 }
 
-const GOOGLE = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 7l7.4 5.7c4.3-4 6.9-9.9 6.9-17.2z"/><path fill="#FBBC05" d="M10.5 28.6A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.6l-7.9-6.1A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.6-4.2-13.5-10l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>`;
-
 /** A project made with Tule, shown to newcomers: a view-only link, its title and one line. */
 export type Example = { token: string; title: string; text: string };
 
 /** Example projects: the examples' links, each with its preview picture. */
-function examples(list: Example[], heading = "Examples"): Html | string {
+function examples(list: Example[]): Html | string {
   if (!list.length) return "";
-  return html`<section class="ex"><h2>${heading}</h2>
-    <div class="ex-grid">${list.map((e) => html`<a class="ex-card" href="/s/${e.token}"><img src="/api/share/${e.token}/preview.png" alt="" loading="lazy" /><b>${e.title}</b><span>${e.text}</span></a>`)}</div></section>`;
+  return html`<section class="ex"><h2>Made with Tule</h2>
+    <div class="ex-grid">${list.map((e) => html`<a class="ex-card" href="/s/${e.token}"><img src="/api/share/${e.token}/preview.png" alt="" loading="lazy" />
+      <span class="ex-copy"><b>${e.title}<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l8-8M4 4h8v8"/></svg></b><span>${e.text}</span></span></a>`)}</div></section>`;
 }
 
-/** The signed-out front page: the name and one way in. */
-export function landing(_origin: string, note = "", shown: Example[] = []): Response {
-  return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tule</title><link rel="icon" href="/favicon.svg"><style>${CSS}
-.center{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:16px}
-.mark{display:flex;align-items:center;gap:12px;font-size:30px;font-weight:700;letter-spacing:.2px}
-.google{display:inline-flex;align-items:center;gap:10px;padding:10px 18px;font-size:var(--fs-body);border-radius:9px}</style></head>
-<body><div class="center"><div class="mark">${LOGO.replace(/width="22" height="22"/, 'width="40" height="40"')}tule</div>
-<a class="button google" href="/auth/login">${GOOGLE}Sign in with Google</a>${note ? `<p class="muted" style="max-width:360px;text-align:center">${esc(note)}</p>` : ""}
-<a href="/start">Set up your agent</a><div style="width:100%;max-width:760px">${examples(shown)}</div><footer class="foot"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer></div></body></html>`,
-    { headers: { "Content-Type": "text/html; charset=utf-8" } },
-  );
+/** Keep the same introduction when a guest session isn't available. */
+export function landing(origin: string, note = "", shown: Example[] = []): Response {
+  return page("Design in 3D", html`${note ? html`<p class="notice">${note} <a href="/auth/login">Sign in with Google</a></p>` : ""}${agentStart(origin, shown)}`, 200, null, true);
 }
 
 /** A copy of the project on a machine (project.ts machineStatus). */
@@ -295,7 +323,9 @@ export function projectsPage(user: User, rows: ProjectRow[], origin: string, o: 
       </div>${machines && (user.agent || machines.hostKey || machines.runpod.error) ? machinesSection(user, machines, true, names) : ""}`;
   // after a form (a new project, a RunPod key) the address is the page's own again, so a reload does not resend it
   const home = new Html(`<script>if(location.pathname!=="/")history.replaceState(null,"","/")</script>`);
-  return page("Projects", html`${message ? html`<p class="notice">${message}</p>` : ""}${body}${home}`, 200, user, user.agent ? "" : agentStart(origin, shown));
+  const intro = user.agent ? "" : html`${agentStart(origin, shown)}
+    <div class="project-head"><h2>Your projects</h2>${user.guest ? guestNote : ""}</div>`;
+  return page("Projects", html`${intro}${message ? html`<p class="notice">${message}</p>` : ""}${body}${home}`, 200, user, !user.agent);
 }
 
 /** Where projects can run: Tule cloud, the user's computers, their RunPod account. */
@@ -357,41 +387,48 @@ function agentSetup(origin: string): Html {
     <div class="compose">
       <textarea rows="2" aria-label="What should your agent build?" placeholder="Describe a project or leave blank to copy just the setup.">Design a 3D-printable phone stand with a slot for the charging cable.</textarea>
       <div class="actions">
+        <button type="button" class="preview" aria-controls="prompt-text" aria-expanded="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1 10Q10-3 19 10Q10 23 1 10Z"/><circle cx="10" cy="10" r="2.7"/></svg>
+          <span>Preview prompt</span>
+        </button>
         <button type="button" class="primary" data-prompt="${prompt}" data-setup="${setup} If you can't run commands, give me the install command.">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.5"/><path d="M10.5 4V3A1 1 0 0 0 9.5 2H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h1"/></svg>
           <span aria-live="polite">Copy prompt</span>
         </button>
-        <p class="hint">Paste into Codex, Claude Code, Cursor or any agent with a terminal.</p>
       </div>
       <p class="copy-failure" role="status" hidden>Clipboard unavailable. Copy the selected prompt below.</p>
-      <details class="preview"><summary>Preview full prompt</summary><pre></pre></details>
+      <pre id="prompt-text" hidden></pre>
     </div>
     <div class="notes">
-      Approve the first sign-in in your browser. No connector setup or API key required.
-      <div class="methods">
-        <details><summary>Terminal command</summary>
-          <p>Run once on macOS, Linux or Windows with WSL. Then ask your agent to use Tule.</p>
-          ${copyField(command)}
-        </details>
-        <details><summary>ChatGPT, Claude &amp; other chats</summary>
-          <p>If your chat can read the web but can’t run commands, the prompt asks for a script you can review and run yourself. For project management in chat, you can also connect Tule via MCP.</p>
-          <div class="row">${agentButtons(origin)}${copyField(`${origin}/mcp`)}</div>${agentHint}
-        </details>
-      </div>
+      <span>You’ll approve access once in your browser.</span>
+      <details>
+        <summary>Other setup options <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg></summary>
+        <div class="methods">
+          <div><b>Terminal</b>
+            <p>Run this once on macOS, Linux or Windows with WSL. Then ask your agent to use Tule.</p>
+            ${copyField(command)}
+          </div>
+          <div><b>ChatGPT, Claude &amp; other chats</b>
+            <p>Connect Tule to manage projects in chat. If your chat has web access but no terminal, the prompt asks for a script you can run yourself.</p>
+            ${agentButtons(origin)}${copyField(`${origin}/mcp`)}${agentHint}
+          </div>
+        </div>
+      </details>
     </div>
   </div>`;
 }
 
+const guestNote = html`<p class="guest-note">Guest projects expire after a day. <a href="/auth/login">Sign in to keep them</a>.</p>`;
+
 const agentStart = (origin: string, shown: Example[]) =>
-  html`<div class="start"><div>
-    <h2>Build a 3D model with your AI agent</h2>
-    Edit the example or clear it to copy just the setup. Your project will appear here.
+  html`<h1>Design in 3D with your AI agent</h1>
+    <p class="intro">Describe your idea, then paste the prompt into Codex, Claude Code or Cursor.</p>
     ${agentSetup(origin)}
-    ${examples(shown)}
-  </div></div>`;
+    ${examples(shown)}`;
 
 export function startPage(user: User | null, origin: string, shown: Example[]): Response {
-  return page("Set up your agent", html`Edit the example or clear it to copy just the setup. ${agentSetup(origin)}${examples(shown)}`, 200, user);
+  return page("Set up your agent", html`${agentStart(origin, shown)}
+    <div class="project-head"><a href="/">View projects</a>${user?.guest ? guestNote : ""}</div>`, 200, user, true);
 }
 
 /** A value to copy, shown in full under its label (an install command, a new key). */
@@ -443,7 +480,7 @@ const HOST_WAIT_JS = (n: number, to: string) =>
   `history.replaceState(null,"","${to}");(function w(){setTimeout(async()=>{try{const j=await (await fetch("/api/hosts")).json();if((j.hosts||[]).length>${n}){location.href="${to}";return}}catch{}w()},3000)})()`;
 
 export function settingsPage(user: User, d: SettingsData): Response {
-  const agent = html`<section class="sect" id="agent"><h2>Set up your agent</h2>${agentSetup(d.origin)}</section>`;
+  const agent = html`<section class="sect" id="agent"><h2>Set up your agent</h2><p class="hint">Paste the prompt into your agent. Clear the example to copy just the setup.</p>${agentSetup(d.origin)}</section>`;
 
   const machines = machinesSection(user, d);
 
