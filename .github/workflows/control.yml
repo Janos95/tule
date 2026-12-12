@@ -1,4 +1,4 @@
-# Type-checks the control plane (control/, the Cloudflare Worker). Deploys stay manual (npm run deploy, with the image runtime.yml built).
+# Tests and type-checks the control plane (control/, the Cloudflare Worker). Deploys stay manual (npm run deploy, with the image runtime.yml built).
 name: control
 
 on:
@@ -32,3 +32,5 @@ jobs:
       - name: Generate src/skills.gen.ts (wrangler does this before dev and deploy)
         run: node control/gen-skills.mjs
       - run: npx --prefix control tsc --noEmit -p control
+      - name: Check dashboard metrics and rendering
+        run: node --test control/test/dashboard.mjs

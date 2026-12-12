@@ -141,9 +141,16 @@ export class Accounts extends DurableObject<Env> {
     return m && m.user_id !== id ? this.user(m.user_id) : null;
   }
 
+  /** OAuth may still name a guest who has since signed in. */
+  agentUser(userId: string) {
+    return this.active(this.user(userId));
+  }
+
   /** First CLI sign-in or MCP initialization. */
   agentConnected(userId: string) {
-    if (this.sql.exec("UPDATE users SET agent_seen = ? WHERE id = ? AND agent_seen IS NULL", Date.now(), userId).rowsWritten) this.count("agents");
+    const user = this.agentUser(userId);
+    if (user && !user.agent && this.sql.exec("UPDATE users SET agent_seen = ? WHERE id = ? AND agent_seen IS NULL", Date.now(), user.id).rowsWritten)
+      this.count("agents");
   }
 
   // ------------------------------------------------------------ guests
@@ -238,6 +245,9 @@ export class Accounts extends DurableObject<Env> {
       }
     }
     this.sql.exec("UPDATE running SET guest = 0 WHERE user_id = ?", userId); // its machines are an account's now
+    // The connection moves with the guest's keys. It was already counted at first use.
+    if (this.user(guestId)?.agent)
+      this.sql.exec("UPDATE users SET agent_seen = ? WHERE id = ? AND agent_seen IS NULL", Date.now(), userId);
     this.deleteUser(guestId);
     this.sql.exec("INSERT OR REPLACE INTO merged VALUES (?, ?, ?)", guestId, userId, Date.now());
     return moved.length;
@@ -718,6 +728,8 @@ export class Accounts extends DurableObject<Env> {
   metrics(internal: string[]) {
     const now = Date.now();
     const ago = (d: number) => now - d * 86_400_000;
+    // All seven-day totals use the same UTC dates, including the current partial day.
+    const weekStart = Date.parse(day(ago(6)) + "T00:00:00Z");
     const skip = internal.length ? `AND id NOT IN (${internal.map(() => "?").join(",")})` : "";
     const people = (where: string, ...args: unknown[]) =>
       this.one<{ n: number }>(`SELECT COUNT(*) AS n FROM users WHERE guest = 0 ${skip} AND ${where}`, ...internal, ...args)?.n ?? 0;
@@ -735,25 +747,35 @@ export class Accounts extends DurableObject<Env> {
     const use = this.all<{ kind: string; seconds: number; cost: number }>(
       `SELECT kind, SUM(seconds) AS seconds, SUM(cost) AS cost FROM usage WHERE month = ? ${notIn("user_id")} GROUP BY kind`, m, ...internal);
     const kind = (k: string) => use.find((u) => u.kind === k);
-    const hours = (s: number | undefined) => Math.round(((s ?? 0) / 3600) * 10) / 10;
+    const hours = (s: number | undefined) => (s ?? 0) / 3600;
+    const eventsSince = (start: string) => Object.fromEntries(
+      (["share_views", "share_clicks", "welcome_views", "add_claude", "add_chatgpt", "copy_mcp", "copy_prompt", "copy_cli", "connect_views", "connect_guests", "connect_allows", "guests", "guest_projects", "agents", "signups"] as const).map((k) => [
+        k.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()),
+        counts.filter((c) => c.key === k && c.day >= start).reduce((t, c) => t + c.n, 0),
+      ]),
+    ) as Record<"shareViews" | "shareClicks" | "welcomeViews" | "addClaude" | "addChatgpt" | "copyMcp" | "copyPrompt" | "copyCli" | "connectViews" | "connectGuests" | "connectAllows" | "guests" | "guestProjects" | "agents" | "signups", number>;
+    const weekEvents = eventsSince(day(weekStart));
     const lastActive = `(SELECT MAX(day) FROM active_day a WHERE a.user_id = u.id)`;
     return {
       since: this.one<{ d: string | null }>("SELECT MIN(day) AS d FROM metrics_day")?.d ?? null,
-      people: { total: people("1"), week: people("created >= ?", ago(7)), agents: people("agent_seen IS NOT NULL"), agentsWeek: people("agent_seen >= ?", ago(7)) },
+      people: {
+        total: people("1"), week: people("created >= ?", weekStart),
+        agents: people("agent_seen IS NOT NULL"), agentsWeek: people("agent_seen >= ?", weekStart),
+        newConnected: people("created >= ? AND agent_seen IS NOT NULL", weekStart),
+      },
       active: { day: activeSince(1), week: activeSince(7), month: activeSince(30) },
       guests: {
         now: n("SELECT COUNT(*) AS n FROM users WHERE guest = 1"),
-        week: counts.filter((c) => c.key === "guests" && c.day >= day(ago(6))).reduce((a, c) => a + c.n, 0),
-        converted: n("SELECT COUNT(*) AS n FROM merged WHERE at >= ?", ago(7)),
+        week: weekEvents.guests,
+        converted: n(`SELECT COUNT(*) AS n FROM merged WHERE at >= ? ${notIn("user_id")}`, weekStart, ...internal),
       },
-      projects: { total: n(`SELECT COUNT(*) AS n FROM projects WHERE user_id IN (SELECT id FROM users WHERE guest = 0 ${skip})`, ...internal), week: n(`SELECT COUNT(*) AS n FROM projects WHERE created >= ? AND user_id IN (SELECT id FROM users WHERE guest = 0 ${skip})`, ago(7), ...internal) },
+      projects: { total: n(`SELECT COUNT(*) AS n FROM projects WHERE user_id IN (SELECT id FROM users WHERE guest = 0 ${skip})`, ...internal), week: n(`SELECT COUNT(*) AS n FROM projects WHERE created >= ? AND user_id IN (SELECT id FROM users WHERE guest = 0 ${skip})`, weekStart, ...internal) },
       running: { accounts: n(`SELECT COUNT(*) AS n FROM running WHERE guest = 0 ${notIn("user_id")}`, ...internal), guests: n("SELECT COUNT(*) AS n FROM running WHERE guest = 1") },
-      machines: { computers: n(`SELECT COUNT(*) AS n FROM hosts WHERE 1 ${notIn("user_id")}`, ...internal), runpod: n(`SELECT COUNT(*) AS n FROM runpod WHERE 1 ${notIn("user_id")}`, ...internal), shares: n("SELECT COUNT(*) AS n FROM shares") },
+      machines: { computers: n(`SELECT COUNT(*) AS n FROM hosts WHERE 1 ${notIn("user_id")}`, ...internal), runpod: n(`SELECT COUNT(*) AS n FROM runpod WHERE 1 ${notIn("user_id")}`, ...internal), shares: n(`SELECT COUNT(*) AS n FROM shares s JOIN projects p ON p.id = s.project_id WHERE 1 ${notIn("p.user_id")}`, ...internal) },
       month: { month: m, cpuHours: hours(kind("cpu")?.seconds), gpuHours: hours(kind("gpu")?.seconds), gpuCost: Math.round((kind("gpu")?.cost ?? 0) * 100) / 100 },
-      // last 7 days, from a link to an account: links opened, "Make your own" clicked, guests, their projects, agents connected, sign-ups
-      funnel: Object.fromEntries((["share_views", "share_clicks", "welcome_views", "add_claude", "add_chatgpt", "copy_mcp", "copy_prompt", "copy_cli", "connect_views", "connect_guests", "connect_allows", "guests", "guest_projects", "agents", "signups"] as const).map((k) =>
-        [k.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()), counts.filter((c) => c.key === k && c.day >= day(ago(6))).reduce((t, c) => t + c.n, 0)])) as
-        Record<"shareViews" | "shareClicks" | "welcomeViews" | "addClaude" | "addChatgpt" | "copyMcp" | "copyPrompt" | "copyCli" | "connectViews" | "connectGuests" | "connectAllows" | "guests" | "guestProjects" | "agents" | "signups", number>,
+      // Keep the existing API field for CLI clients. These are independent event counts.
+      funnel: weekEvents,
+      today: eventsSince(day(now)),
       days: days.map((d) => ({ day: d, shareViews: at(d, "share_views"), shareClicks: at(d, "share_clicks"), signups: at(d, "signups"), guests: at(d, "guests"), agents: at(d, "agents"), active: act.find((a) => a.day === d)?.n ?? 0, cpuHours: hours(at(d, "cpu_s")) })),
       top: this.all<{ email: string; cpu: number; gpu: number; cost: number; projects: number; agent: number | null; last: string | null }>(
         `SELECT u.email, COALESCE(c.seconds, 0) AS cpu, COALESCE(g.seconds, 0) AS gpu, COALESCE(g.cost, 0) AS cost,

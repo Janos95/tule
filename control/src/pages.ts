@@ -523,13 +523,14 @@ const ADMIN_JS = `document.querySelectorAll(".chart").forEach((c)=>{const out=c.
 c.querySelectorAll(".d").forEach((h)=>{h.addEventListener("mouseenter",()=>{out.textContent=h.dataset.v});h.addEventListener("mouseleave",()=>{out.textContent=idle})})})`;
 
 const fmtDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const num = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+const num = (v: number) => (Number.isInteger(v) ? String(v) : String(Number(v.toFixed(1))));
 
 /** One daily series as thin bars on a shared baseline; hovering a day shows its value. */
-function dayChart(title: string, unit: string, days: { day: string; v: number }[]): Html {
+function dayChart(title: string, unit: string, days: { day: string; v: number }[], distinct?: number): Html {
   const W = 300, H = 72, gap = 2, bw = (W - gap * (days.length - 1)) / days.length;
   const max = Math.max(...days.map((d) => d.v), 0);
-  const total = days.reduce((a, d) => a + d.v, 0);
+  // Daily active accounts overlap. Only additive series can be summed across days.
+  const total = distinct === undefined ? num(days.reduce((a, d) => a + d.v, 0)) + unit : distinct + " distinct";
   const bars = days.map((d, i) => {
     const x = i * (bw + gap);
     const h = max ? Math.max((d.v / max) * (H - 4), d.v > 0 ? 2 : 0) : 0;
@@ -539,7 +540,7 @@ function dayChart(title: string, unit: string, days: { day: string; v: number }[
       `<rect class="hit" x="${(x - gap / 2).toFixed(2)}" y="0" width="${(bw + gap).toFixed(2)}" height="${H}"/></g>`;
   });
   const svg = new Html(`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${title}, last 30 days">${bars.join("")}<line class="base" x1="0" y1="${H - 0.5}" x2="${W}" y2="${H - 0.5}"/></svg>`);
-  return html`<div class="chart"><div class="chart-head"><b>${title}</b><span>${num(total)}${unit} in 30 days</span></div>${svg}
+  return html`<div class="chart"><div class="chart-head"><b>${title}</b><span>${total} in 30 days</span></div>${svg}
     <div class="chart-axis"><span>${fmtDay(days[0].day)}</span><span>${fmtDay(days[days.length - 1].day)}</span></div></div>`;
 }
 
@@ -547,48 +548,64 @@ const tile = (label: string, value: string | number, sub: string) => html`<div c
 
 /** Admins only: who signs up, connects an agent, comes back, and what they run. */
 export function adminPage(user: User, m: Metrics): Response {
-  const pct = m.people.total ? Math.round((m.people.agents / m.people.total) * 100) : 0;
+  const connected = (n: number, total: number) => total ? `${n} of ${total} (${num(100 * n / total)}%)` : "No accounts";
   const tiles = html`<div class="tiles">
-    ${tile("Accounts", m.people.total, `+${m.people.week} this week`)}
-    ${tile("Agent connected", m.people.agents, `${pct}% of accounts · +${m.people.agentsWeek} this week`)}
-    ${tile("Active this week", m.active.week, `${m.active.day} today · ${m.active.month} in 30 days`)}
-    ${tile("Guests this week", m.guests.week, `${m.guests.converted} signed in · ${m.guests.now} now`)}
-    ${tile("Projects", m.projects.total, `+${m.projects.week} this week`)}
-    ${tile("Running now", m.running.accounts + m.running.guests, `${m.running.accounts} accounts · ${m.running.guests} guests`)}
-    ${tile("Cloud CPU this month", `${num(m.month.cpuHours)} h`, m.month.gpuHours ? `GPU ${num(m.month.gpuHours)} h · $${m.month.gpuCost.toFixed(2)}` : "no GPU hours")}
-    ${tile("Link views this week", m.funnel.shareViews, `${m.funnel.shareClicks} clicked Make your own · ${m.funnel.guestProjects} guest projects`)}
+    ${tile("Accounts", m.people.total, `${m.people.week} new in 7 days`)}
+    ${tile("Ever connected", m.people.agents, m.people.total ? `${num(100 * m.people.agents / m.people.total)}% of accounts · CLI or MCP` : "No accounts yet")}
+    ${tile("Active in 7 days", m.active.week, `${m.active.day} today · ${m.active.month} in 30 days`)}
+    ${tile("New guests in 7 days", m.guests.week, `${m.guests.now} guest accounts now`)}
+    ${tile("Account projects", m.projects.total, `${m.projects.week} created in 7 days`)}
+    ${tile("Running projects", m.running.accounts + m.running.guests, `${m.running.accounts} signed-in · ${m.running.guests} guest`)}
+    ${tile("Cloud CPU this month", `${num(m.month.cpuHours)} h`, m.month.gpuHours ? `GPU ${num(m.month.gpuHours)} h · $${m.month.gpuCost.toFixed(2)}` : "No GPU hours")}
+    ${tile("Link views in 7 days", m.funnel.shareViews, `${m.funnel.shareClicks} “Make your own” visits`)}
     ${tile("Computers", m.machines.computers, `${m.machines.runpod} RunPod accounts · ${m.machines.shares} shares`)}
   </div>`;
   const series = (k: "signups" | "guests" | "agents" | "active" | "cpuHours" | "shareViews") => m.days.map((d) => ({ day: d.day, v: d[k] }));
   const charts = html`<div class="charts">
-    ${dayChart("Sign-ups", "", series("signups"))}${dayChart("Agents connected", "", series("agents"))}
-    ${dayChart("Active accounts", "", series("active"))}${dayChart("Guests", "", series("guests"))}
+    ${dayChart("Sign-ups", "", series("signups"))}${dayChart("First connections", "", series("agents"))}
+    ${dayChart("Active accounts", "", series("active"), m.active.month)}${dayChart("Guests", "", series("guests"))}
     ${dayChart("Cloud CPU", " h", series("cpuHours"))}${dayChart("Link views", "", series("shareViews"))}</div>`;
   const yes = (b: boolean) => (b ? "yes" : "no");
   const last = (d: string | null) => (d ? fmtDay(d) : "–");
   const top = m.top.length
-    ? html`<div class="tablewrap"><table class="t"><tr><th>Account</th><th class="r">CPU h</th><th class="r">GPU h</th><th class="r">GPU $</th><th class="r">Projects</th><th>Agent</th><th>Last active</th></tr>
+    ? html`<div class="tablewrap"><table class="t"><tr><th>Account</th><th class="r">CPU h</th><th class="r">GPU h</th><th class="r">GPU $</th><th class="r">Projects</th><th>CLI or MCP</th><th>Last active</th></tr>
       ${m.top.map((r) => html`<tr><td>${r.email}</td><td class="r">${num(r.cpuHours)}</td><td class="r">${num(r.gpuHours)}</td><td class="r">${r.gpuCost.toFixed(2)}</td><td class="r">${String(r.projects)}</td><td>${yes(r.agent)}</td><td>${last(r.last)}</td></tr>`)}</table></div>`
     : html`<p class="hint">No compute this month yet.</p>`;
-  const recent = html`<div class="tablewrap"><table class="t"><tr><th>Account</th><th>Signed up</th><th>Agent</th><th class="r">Projects</th><th>Last active</th></tr>
+  const recent = html`<div class="tablewrap"><table class="t"><tr><th>Account</th><th>Signed up</th><th>CLI or MCP</th><th class="r">Projects</th><th>Last active</th></tr>
       ${m.recent.map((r) => html`<tr><td>${r.email}</td><td>${fmtDay(r.created)}</td><td>${yes(r.agent)}</td><td class="r">${String(r.projects)}</td><td>${last(r.last)}</td></tr>`)}</table></div>`;
-  const f = m.funnel;
-  const steps: [string, number][] = [
-    ["Opened a shared link", f.shareViews],
-    ["Clicked Make your own", f.shareClicks],
-    ["Saw agent setup", f.welcomeViews],
-    ["Copied a prompt or command, or chose a connector", f.copyPrompt + f.copyCli + f.addClaude + f.addChatgpt + f.copyMcp],
-    ["Reached the connect page", f.connectViews],
-    ["Allowed the connection", f.connectAllows],
-    ["Connected via CLI or MCP", f.agents],
+  // The event counters have no visitor identifier. A click, a reload and a direct visit
+  // cannot be joined into a visitor journey. Show counts and a separate account-based rate.
+  const events: [string, keyof Metrics["funnel"]][] = [
+    ["Shared link views", "shareViews"],
+    ["Visits from “Make your own”", "shareClicks"],
+    ["Setup page views", "welcomeViews"],
+    ["Prompt copies", "copyPrompt"],
+    ["Terminal command copies", "copyCli"],
+    ["Add to Claude clicks", "addClaude"],
+    ["Add to ChatGPT clicks", "addChatgpt"],
+    ["MCP address copies", "copyMcp"],
+    ["Approval page views", "connectViews"],
+    ["Guest sessions started during approval", "connectGuests"],
+    ["Approvals", "connectAllows"],
+    ["First CLI or MCP connections", "agents"],
+    ["Guest projects created", "guestProjects"],
   ];
-  const funnel = html`<div class="tablewrap"><table class="t"><tr><th>Step (last 7 days)</th><th class="r">Count</th><th class="r">Of previous</th></tr>
-      ${steps.map(([label, v], i) => html`<tr><td>${label}</td><td class="r">${String(v)}</td><td class="r">${i && steps[i - 1][1] ? `${Math.round((v / steps[i - 1][1]) * 100)}%` : "–"}</td></tr>`)}</table></div>
-    <p class="hint">Copied prompt ${String(f.copyPrompt)} · copied command ${String(f.copyCli)} · Add to Claude ${String(f.addClaude)} · Add to ChatGPT ${String(f.addChatgpt)} · copied the address ${String(f.copyMcp)} · tried without an account on the connect page ${String(f.connectGuests)}. People can also enter at any step (a connector added by hand skips the clicks), so a step can be larger than the one before.</p>`;
-  const since = m.since ? `Daily counts since ${fmtDay(m.since)}. ` : "";
-  const body = html`<p class="hint">${since}Leaves out the dev and support accounts and yours.</p>${tiles}
-    <section class="sect"><h2>From link to connected agent</h2>${funnel}</section>
-    <section class="sect"><h2>Last 30 days</h2>${charts}</section>
+  const traffic = html`<div class="tablewrap"><table class="t"><tr><th>Event</th><th class="r">Today</th><th class="r">Last 7 days</th></tr>
+    ${events.map(([label, k]) => html`<tr><td>${label}</td><td class="r">${m.today[k]}</td><td class="r">${m.funnel[k]}</td></tr>`)}</table></div>`;
+  const since = m.since ? `Daily records start on ${fmtDay(m.since)}. ` : "";
+  const body = html`<p class="hint">UTC calendar days, including today so far. Account totals exclude your account, development and support.</p>${tiles}
+    <section class="sect"><h2>Account activity · last 7 days</h2>
+      <div class="tablewrap"><table class="t">
+        <tr><td>New accounts with a recorded CLI or MCP connection</td><td class="r">${connected(m.people.newConnected, m.people.week)}</td></tr>
+        <tr><td>Signed-in accounts that first connected in this period</td><td class="r">${m.people.agentsWeek}</td></tr>
+        <tr><td>Guest sessions merged into accounts</td><td class="r">${m.guests.converted}</td></tr>
+      </table></div></section>
+    <section class="sect"><h2>Traffic and setup</h2>
+      <p class="hint">Each row counts events independently. Views include repeat visits and can include internal tests. People can go straight to setup or connect from an app.</p>
+      ${traffic}</section>
+    <section class="sect"><h2>Last 30 days</h2>
+      <p class="hint">${since}Site-wide events can include internal activity. First connections include guests. The daily CPU chart includes internal usage and expired guests. Active accounts count each signed-in account once per period.</p>
+      ${charts}</section>
     <section class="sect"><h2>Most compute this month</h2>${top}</section>
     <section class="sect"><h2>Latest sign-ups</h2>${recent}</section>
     ${new Html(`<style>${ADMIN_CSS}</style><script>${ADMIN_JS}</script>`)}`;
