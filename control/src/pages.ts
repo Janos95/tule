@@ -74,18 +74,28 @@ body:has(.guestbar) main{padding-bottom:64px}
 .start{background:var(--panel);border-bottom:1px solid var(--line)}
 .start>div{max-width:860px;margin:0 auto;padding:28px 16px 30px}.start h2{font-size:var(--fs-title);margin:0 0 6px}
 .start .ex{margin-top:26px}.start .ex h2{font-size:var(--fs-body);margin:0}
-.stepcard{border:1px solid var(--line);border-radius:12px;background:var(--bg);margin-top:14px;overflow:hidden}
-.steps{list-style:none;margin:0;padding:0;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scroll-behavior:smooth;scrollbar-width:none;counter-reset:step;overscroll-behavior-x:contain}
-.steps::-webkit-scrollbar{display:none}
 .foot{text-align:center;font-size:var(--fs-small);padding:0 16px 24px}.foot a{color:var(--muted)}.legal{max-width:680px}.legal ul{padding-left:20px}.legal li{margin:4px 0}
-.steps li{counter-increment:step;flex:0 0 100%;scroll-snap-align:start;display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:20px 22px 8px;min-width:0}
-.stepnav{display:flex;align-items:center;justify-content:center;gap:10px;padding:6px 0 12px}.stepdots{display:flex;gap:8px}
-.stepdot{width:8px;height:8px;padding:0;border:0;border-radius:50%;background:var(--line)}.stepdot.on{background:var(--accent)}
-.stepgo{border:0;background:none;padding:0 8px;font-size:20px;line-height:1;color:var(--muted)}.stepgo:hover{color:var(--text)}.stepgo:disabled{opacity:.3;cursor:default}
-.steps li b::before{content:counter(step);display:inline-grid;place-items:center;width:22px;height:22px;margin-right:8px;border-radius:50%;background:var(--accent);color:var(--on-accent);font-size:var(--fs-small)}
-.step-note{color:var(--muted);font-size:var(--fs-small)}form.inline{display:inline;margin:0}.steps .agentbtns{align-items:center;flex-wrap:wrap;white-space:normal}
-.agenthint{order:9;flex-basis:100%;margin:0;font-size:var(--fs-small);color:var(--muted)}.agenthint b{font-weight:500;color:var(--text)}
-.agentbtns{display:inline-flex;gap:6px;white-space:nowrap}.item-action .agenthint{text-align:right;margin-top:6px}
+.setup{margin-top:14px;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);overflow:hidden}
+.setup .compose{padding:16px 18px 12px}
+.compose textarea{display:block;resize:vertical;min-height:54px;width:100%;font:inherit;line-height:1.55;background:transparent;color:inherit;border:0;padding:2px;margin:0 0 10px}
+.compose textarea:focus-visible{outline:2px solid var(--focus);outline-offset:3px;border-radius:4px}
+.compose .actions,.methods{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.compose .actions{gap:12px}
+.compose .preview{margin-top:10px}
+.compose .hint{flex:1 1 240px}
+.methods .copyfield span{white-space:normal;overflow-wrap:anywhere}
+.actions button{display:inline-flex;align-items:center;gap:7px}
+.actions .copied{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
+.setup summary{cursor:pointer;color:var(--link);font-size:var(--fs-small);width:fit-content}
+.setup pre{font-size:var(--fs-small);font-family:inherit;word-break:normal;overflow-wrap:anywhere;margin:10px 0 0;user-select:all}
+.setup .notes{margin:0;padding:12px 18px;border-top:1px solid var(--line);font-size:var(--fs-small);background:var(--panel)}
+.methods{margin-top:8px;gap:6px 16px}
+.methods details[open]{flex-basis:100%}
+.methods p{margin:8px 0}.methods .copyfield{background:var(--bg)}
+.agentbtns{display:inline-flex;gap:6px;flex-wrap:wrap}
+.agenthint{margin:0;color:var(--muted)}.agenthint b{font-weight:500;color:var(--text)}
+.setup .hint{margin:0}.setup .copy-failure{color:var(--warn);margin:8px 0 0}
+@media(max-width:600px){header nav{gap:10px;font-size:var(--fs-small)}header{padding:0 10px;gap:6px}.compose textarea{font-size:16px;min-height:82px}.setup .compose,.setup .notes{padding:12px}.methods{gap:9px 14px}}
 .copyfield{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;padding:5px 10px;border:1px solid var(--line-strong);border-radius:7px;background:var(--bg);color:var(--text);font:13px var(--mono);cursor:pointer}
 .copyfield:hover{border-color:var(--faint)}.copyfield:focus-visible{box-shadow:0 0 0 3px var(--focus)}
 .copyfield span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.copyfield.wrap{justify-content:space-between}.copyfield.wrap span{white-space:normal;word-break:break-all}
@@ -100,9 +110,7 @@ const LOGO = `<svg width="22" height="22" viewBox="0 0 512 512"><rect width="512
 
 export function layout(title: string, body: Html | string, user?: User | null, strip: Html | string = ""): string {
   const nav = user
-    ? user.guest
-      ? html`<nav><a href="/settings">Settings</a><a class="button primary" href="/auth/login">Sign in</a></nav>`
-      : html`<nav><a href="/settings">Settings</a></nav>`
+    ? html`<nav>${user.agent && title === "Projects" ? html`<a href="/start">Set up agent</a>` : ""}<a href="/settings">Settings</a>${user.guest ? html`<a class="button primary" href="/auth/login">Sign in</a>` : ""}</nav>`
     : html`<nav><a class="button" href="/auth/login">Sign in</a></nav>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · Tule</title><link rel="icon" href="/favicon.svg"><style>${CSS}</style></head>
@@ -112,11 +120,52 @@ export function layout(title: string, body: Html | string, user?: User | null, s
 }
 
 /** Copy buttons; "+ New …" rows: opening focuses the field, Esc closes it again. */
-const NEWP_JS = `document.addEventListener("click",(e)=>{const g=e.target.closest?.("[data-chatgpt]");if(g){navigator.clipboard.writeText(g.dataset.chatgpt);const h=g.closest(".start,.item")?.querySelector(".agenthint");if(h)h.hidden=false}});
-document.addEventListener("click",(e)=>{const b=e.target.closest?.("[data-copy]");if(!b)return;navigator.clipboard.writeText(b.dataset.copy);b.classList.add("copied");setTimeout(()=>b.classList.remove("copied"),1500)});
+const NEWP_JS = `
+function setupEvent(k){navigator.sendBeacon?.("/e?k="+k)}
+document.querySelectorAll(".setup").forEach(card=>{
+  const task=card.querySelector("textarea"),preview=card.querySelector("pre"),copy=card.querySelector("[data-prompt]");
+  const update=()=>{
+    const request=task.value.trim();
+    preview.textContent=request?copy.dataset.prompt+"\\n\\n"+request:copy.dataset.setup;
+    copy.dataset.copy=preview.textContent;
+    copy.querySelector("span").textContent=request?"Copy prompt":"Copy setup";
+    copy.classList.remove("copied");
+    card.querySelector(".copy-failure").hidden=true;
+  };
+  task.addEventListener("input",update);
+  update();
+});
+document.addEventListener("click",async(e)=>{
+  const b=e.target.closest?.("a,button");
+  if(!b)return;
+  if(b.href?.includes("claude.ai/customize"))setupEvent("add_claude");
+  if(b.dataset.chatgpt){
+    setupEvent("add_chatgpt");
+    const h=b.closest(".setup").querySelector(".agenthint");
+    try{await navigator.clipboard.writeText(b.dataset.chatgpt)}
+    catch{h.textContent="Copy the address above and paste it into ChatGPT’s custom MCP server settings."}
+    h.hidden=false;
+    return;
+  }
+  if(!b.dataset.copy)return;
+  const prompt=b.hasAttribute("data-prompt"),card=b.closest(".setup");
+  try{await navigator.clipboard.writeText(b.dataset.copy)}
+  catch{
+    const field=prompt?card.querySelector("pre"):b.querySelector("span");
+    if(prompt){field.parentElement.open=true;card.querySelector(".copy-failure").hidden=false}
+    if(field){const r=document.createRange();r.selectNodeContents(field);const s=window.getSelection();s.removeAllRanges();s.addRange(r)}
+    return;
+  }
+  if(prompt)setupEvent("copy_prompt");
+  else if(b.dataset.copy.endsWith("/mcp"))setupEvent("copy_mcp");
+  else if(b.dataset.copy.endsWith("/cli.sh | sh"))setupEvent("copy_cli");
+  const label=prompt&&b.querySelector("span");
+  if(label){label.textContent="Copied";card.querySelector(".copy-failure").hidden=true}
+  b.classList.add("copied");
+  clearTimeout(b.restore);
+  b.restore=setTimeout(()=>{b.classList.remove("copied");if(label)label.textContent=card.querySelector("textarea").value.trim()?"Copy prompt":"Copy setup"},2200);
+});
 document.addEventListener("click",(e)=>{const s=e.target.closest?.(".newp summary");if(s){e.preventDefault();s.parentElement.open=true;s.parentElement.querySelector("input")?.focus()}});
-document.querySelectorAll(".stepcard").forEach((c)=>{const t=c.querySelector(".steps"),d=[...c.querySelectorAll(".stepdot")],g=c.querySelectorAll(".stepgo");let cur=0,to=0;const show=(i)=>{cur=i;d.forEach((x,j)=>x.classList.toggle("on",j===i));g[0].disabled=i===0;g[1].disabled=i===d.length-1};const go=(i)=>{i=Math.max(0,Math.min(d.length-1,i));show(i);to=Date.now()+600;t.scrollTo({left:i*t.clientWidth})};d.forEach((x,j)=>x.onclick=()=>go(j));g.forEach((x)=>x.onclick=()=>go(cur+Number(x.dataset.d)));t.addEventListener("scroll",()=>{if(Date.now()>to)show(Math.round(t.scrollLeft/t.clientWidth))},{passive:true});show(0)});
-document.addEventListener("click",(e)=>{const a=e.target.closest?.("a,button");if(!a)return;const k=a.href?.includes("claude.ai/customize")?"add_claude":a.dataset.chatgpt?"add_chatgpt":a.dataset.copy?.endsWith("/mcp")?"copy_mcp":"";if(k)navigator.sendBeacon("/e?k="+k)});
 document.addEventListener("keydown",(e)=>{const d=e.key==="Escape"&&e.target.closest?.(".newp");if(d){e.target.value="";d.open=false;d.querySelector("summary").focus()}})`;
 
 export function page(title: string, body: Html | string, status = 200, user?: User | null, strip: Html | string = ""): Response {
@@ -148,7 +197,7 @@ export function landing(_origin: string, note = "", shown: Example[] = []): Resp
 .google{display:inline-flex;align-items:center;gap:10px;padding:10px 18px;font-size:var(--fs-body);border-radius:9px}</style></head>
 <body><div class="center"><div class="mark">${LOGO.replace(/width="22" height="22"/, 'width="40" height="40"')}tule</div>
 <a class="button google" href="/auth/login">${GOOGLE}Sign in with Google</a>${note ? `<p class="muted" style="max-width:360px;text-align:center">${esc(note)}</p>` : ""}
-<div style="width:100%;max-width:760px">${examples(shown)}</div><footer class="foot"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer></div></body></html>`,
+<a href="/start">Set up your agent</a><div style="width:100%;max-width:760px">${examples(shown)}</div><footer class="foot"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer></div></body></html>`,
     { headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }
@@ -246,7 +295,7 @@ export function projectsPage(user: User, rows: ProjectRow[], origin: string, o: 
       </div>${machines && (user.agent || machines.hostKey || machines.runpod.error) ? machinesSection(user, machines, true, names) : ""}`;
   // after a form (a new project, a RunPod key) the address is the page's own again, so a reload does not resend it
   const home = new Html(`<script>if(location.pathname!=="/")history.replaceState(null,"","/")</script>`);
-  return page("Projects", html`${message ? html`<p class="notice">${message}</p>` : ""}${body}${home}`, 200, user, user.agent ? "" : agentStart(user, origin, shown));
+  return page("Projects", html`${message ? html`<p class="notice">${message}</p>` : ""}${body}${home}`, 200, user, user.agent ? "" : agentStart(origin, shown));
 }
 
 /** Where projects can run: Tule cloud, the user's computers, their RunPod account. */
@@ -289,8 +338,8 @@ const copyField = (text: string) =>
 /** Claude's own link that opens "Add custom connector" with Tule's name and address filled in
     (claude.com/docs/connectors/custom/add-unlisted). Connectors live on the Claude account, so this covers
     claude.ai, the desktop and mobile apps, and Claude Code signed in with that account. */
-const addToClaude = (origin: string, primary = false) =>
-  html`<a class="button ${primary ? "primary" : "small"}" target="_blank" rel="noopener" href="https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Tule&connectorUrl=${encodeURIComponent(`${origin}/mcp`)}">Add to Claude</a>`;
+const addToClaude = (origin: string) =>
+  html`<a class="button small" target="_blank" rel="noopener" href="https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Tule&connectorUrl=${encodeURIComponent(`${origin}/mcp`)}">Add to Claude</a>`;
 
 /** ChatGPT has no such link: the button copies the address, opens ChatGPT's plugins page and says what to click. */
 const addToChatGPT = (origin: string) =>
@@ -299,26 +348,52 @@ const addToChatGPT = (origin: string) =>
 const agentButtons = (origin: string) => html`<span class="agentbtns">${addToClaude(origin)}${addToChatGPT(origin)}</span>`;
 const agentHint = html`<p class="agenthint" hidden>Address copied. In ChatGPT, click <b>+</b> → <b>Add custom MCP server</b> and paste it.</p>`;
 
-/** Shown until the account's agent first uses the connector (without an agent nothing happens here), with the example projects. */
-const agentStart = (user: User, origin: string, shown: Example[]) =>
-  html`<div class="start"><div>
-    <h2>An engineering computer for your agent</h2>
-    <div class="stepcard">
-    <ol class="steps">
-      <li><b>Add Tule to your agent</b><span class="agentbtns">${addToClaude(origin, true)}${addToChatGPT(origin)}</span>
-        <span class="step-note">Claude Code, Codex, Cursor or another agent: add this as a remote MCP server</span>${copyField(`${origin}/mcp`)}${agentHint}</li>
-      <li><b>Ask it to make something</b><span class="step-note">“Use Tule to design a 3D-printable wall hook for my bike.” The project shows up here.</span></li>
-      <li><b>Choose where it runs</b><span class="step-note">Tule cloud works right away. Or use your own computer or cloud GPUs.</span>${
-        user.guest
-          ? html`<a class="button small" href="/auth/login">Sign in to add them</a>`
-          : html`<span class="agentbtns"><form method="post" action="/settings/hosts/new" class="inline"><input type="hidden" name="back" value="projects"><button class="small">Connect a computer</button></form><a class="button small" href="/settings">Add cloud GPUs</a></span>`
-      }</li>
-    </ol>
-    <div class="stepnav"><button type="button" class="stepgo" data-d="-1" aria-label="Previous step">‹</button><span class="stepdots">${[1, 2, 3].map((n) => html`<button type="button" class="stepdot${n === 1 ? " on" : ""}" data-i="${n - 1}" aria-label="Step ${n}"></button>`)}</span><button type="button" class="stepgo" data-d="1" aria-label="Next step">›</button></div>
-    </div>${examples(shown)}</div></div>`;
+/** The public installer uses browser approval. Never put a login code or an API key in chat. */
+function agentSetup(origin: string): Html {
+  const command = `curl -fsSL ${origin}/cli.sh | sh`;
+  const setup = `Set up the Tule CLI. If \`tule ls\` fails, run \`${command}\` and show me the browser link for approval. Verify with \`tule ls\` and read \`tule docs index\`.`;
+  const prompt = `${setup} Build and verify the design below on Tule cloud, save it and give me the viewer link. If you can't run commands, use ${origin}/guide.md to write a script I can review and run locally.`;
+  return html`<div class="setup">
+    <div class="compose">
+      <textarea rows="2" aria-label="What should your agent build?" placeholder="Describe a project or leave blank to copy just the setup.">Design a 3D-printable phone stand with a slot for the charging cable.</textarea>
+      <div class="actions">
+        <button type="button" class="primary" data-prompt="${prompt}" data-setup="${setup} If you can't run commands, give me the install command.">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.5"/><path d="M10.5 4V3A1 1 0 0 0 9.5 2H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h1"/></svg>
+          <span aria-live="polite">Copy prompt</span>
+        </button>
+        <p class="hint">Paste into Codex, Claude Code, Cursor or any agent with a terminal.</p>
+      </div>
+      <p class="copy-failure" role="status" hidden>Clipboard unavailable. Copy the selected prompt below.</p>
+      <details class="preview"><summary>Preview full prompt</summary><pre></pre></details>
+    </div>
+    <div class="notes">
+      Approve the first sign-in in your browser. No connector setup or API key required.
+      <div class="methods">
+        <details><summary>Terminal command</summary>
+          <p>Run once on macOS, Linux or Windows with WSL. Then ask your agent to use Tule.</p>
+          ${copyField(command)}
+        </details>
+        <details><summary>ChatGPT, Claude &amp; other chats</summary>
+          <p>If your chat can read the web but can’t run commands, the prompt asks for a script you can review and run yourself. For project management in chat, you can also connect Tule via MCP.</p>
+          <div class="row">${agentButtons(origin)}${copyField(`${origin}/mcp`)}</div>${agentHint}
+        </details>
+      </div>
+    </div>
+  </div>`;
+}
 
-/** How to connect an agent. The connector is all a user needs: the agent sets up the CLI itself (info what=connect).
-    Settings also shows the CLI command, for working on a machine by hand. */
+const agentStart = (origin: string, shown: Example[]) =>
+  html`<div class="start"><div>
+    <h2>Build a 3D model with your AI agent</h2>
+    Edit the example or clear it to copy just the setup. Your project will appear here.
+    ${agentSetup(origin)}
+    ${examples(shown)}
+  </div></div>`;
+
+export function startPage(user: User | null, origin: string, shown: Example[]): Response {
+  return page("Set up your agent", html`Edit the example or clear it to copy just the setup. ${agentSetup(origin)}${examples(shown)}`, 200, user);
+}
+
 /** A value to copy, shown in full under its label (an install command, a new key). */
 const copyBlock = (label: string, text: string, note: Html | string = "", id = "") =>
   html`<div class="item item-block newkey"${id ? html` id="${id}"` : ""}><span class="item-label">${label}</span><button type="button" class="copyfield wrap" data-copy="${text}" title="Copy"><span>${text}</span><svg class="cp" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg><svg class="ck" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"/></svg></button>${note ? html`<p class="hint">${note}</p>` : ""}</div>`;
@@ -368,7 +443,7 @@ const HOST_WAIT_JS = (n: number, to: string) =>
   `history.replaceState(null,"","${to}");(function w(){setTimeout(async()=>{try{const j=await (await fetch("/api/hosts")).json();if((j.hosts||[]).length>${n}){location.href="${to}";return}}catch{}w()},3000)})()`;
 
 export function settingsPage(user: User, d: SettingsData): Response {
-  const agent = section("Connect your agent", "", item("Connector", copyField(`${d.origin}/mcp`), html`${agentButtons(d.origin)}${agentHint}`));
+  const agent = html`<section class="sect" id="agent"><h2>Set up your agent</h2>${agentSetup(d.origin)}</section>`;
 
   const machines = machinesSection(user, d);
 
@@ -464,15 +539,15 @@ export function adminPage(user: User, m: Metrics): Response {
   const steps: [string, number][] = [
     ["Opened a shared link", f.shareViews],
     ["Clicked Make your own", f.shareClicks],
-    ["Saw the welcome steps", f.welcomeViews],
-    ["Clicked Add to Claude / ChatGPT, or copied the address", f.addClaude + f.addChatgpt + f.copyMcp],
+    ["Saw agent setup", f.welcomeViews],
+    ["Copied a prompt or command, or chose a connector", f.copyPrompt + f.copyCli + f.addClaude + f.addChatgpt + f.copyMcp],
     ["Reached the connect page", f.connectViews],
     ["Allowed the connection", f.connectAllows],
-    ["Agent used Tule", f.agents],
+    ["Connected via CLI or MCP", f.agents],
   ];
   const funnel = html`<div class="tablewrap"><table class="t"><tr><th>Step (last 7 days)</th><th class="r">Count</th><th class="r">Of previous</th></tr>
       ${steps.map(([label, v], i) => html`<tr><td>${label}</td><td class="r">${String(v)}</td><td class="r">${i && steps[i - 1][1] ? `${Math.round((v / steps[i - 1][1]) * 100)}%` : "–"}</td></tr>`)}</table></div>
-    <p class="hint">Add to Claude ${String(f.addClaude)} · Add to ChatGPT ${String(f.addChatgpt)} · copied the address ${String(f.copyMcp)} · tried without an account on the connect page ${String(f.connectGuests)}. People can also enter at any step (a connector added by hand skips the clicks), so a step can be larger than the one before.</p>`;
+    <p class="hint">Copied prompt ${String(f.copyPrompt)} · copied command ${String(f.copyCli)} · Add to Claude ${String(f.addClaude)} · Add to ChatGPT ${String(f.addChatgpt)} · copied the address ${String(f.copyMcp)} · tried without an account on the connect page ${String(f.connectGuests)}. People can also enter at any step (a connector added by hand skips the clicks), so a step can be larger than the one before.</p>`;
   const since = m.since ? `Daily counts since ${fmtDay(m.since)}. ` : "";
   const body = html`<p class="hint">${since}Leaves out the dev and support accounts and yours.</p>${tiles}
     <section class="sect"><h2>From link to connected agent</h2>${funnel}</section>

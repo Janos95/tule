@@ -237,13 +237,15 @@ export async function devicePage(req: Request, env: Env, url: URL, user: User): 
     if (user.id === SUPPORT_ID) return page("Not for the support account", "<p>The support account has one key, made by an admin (tule admin support-key).</p>", 403, user);
     const ok = await a.deviceApprove(code, user.id);
     if (!ok) return page("Code not found", `<p>The code <code>${esc(code)}</code> is wrong or expired. Run the command again.</p>`, 400, user);
+    if (!pending?.host) await track(env, user, "connect_allows");
     return pending?.host
       ? page("Computer added", `<p>Done: <b>${esc(pending.host)}</b> is now one of your computers. Its service connects in a moment; see <a href="/settings">Settings</a>.</p>`, 200, user)
-      : page("CLI signed in", `<p>Done: the <code>tule</code> CLI is signed in as ${esc(user.email)}. You can close this tab.</p>`, 200, user);
+      : page("CLI signed in", `<p>You approved the Tule CLI as ${esc(user.email)}. Return to your agent or terminal to continue. <a href="/">View projects</a></p>`, 200, user);
   }
   const code = (url.searchParams.get("code") ?? "").toUpperCase();
   const info = code ? await a.deviceInfo(code) : null;
   const host = info?.host;
+  if (info && !host) await track(env, user, "connect_views");
   // a guest approving would sign the CLI in as the guest, not the account the user means
   const signIn = html`<a class="button primary" href="${loginUrl(url.pathname + url.search)}">Sign in, then approve</a>`;
   return page(
@@ -262,7 +264,7 @@ export async function devicePage(req: Request, env: Env, url: URL, user: User): 
       <p class="muted">${
         host
           ? html`Tule may then start its machine image on <b>${host}</b> for your projects, in Docker and with all of its cores and memory. Remove it any time in <a href="/settings">Settings</a>.`
-          : html`Approving gives that CLI an API key for your account (revoke it in <a href="/settings">Settings</a>).`
+          : html`Only approve a code that matches your agent or terminal. This gives the CLI access to your projects and machines. Revoke access in <a href="/settings">Settings</a>.`
       }</p>`,
   );
 }

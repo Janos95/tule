@@ -41,8 +41,9 @@ import { Accounts, SUPPORT_COPY_DAYS, SUPPORT_ID, type ProjectRef, type User } f
 import { accounts, authorize, authRoutes, deviceApi, devicePage, role, loginUrl, sameOrigin, SESSION_COOKIE, setCookie, track, who } from "./auth";
 import { devMode, devRoutes, RELOAD_SCRIPT } from "./dev";
 import { mcp } from "./mcp";
+import { SKILLS } from "./skills.gen";
 import * as ops from "./ops";
-import { adminPage, landing, page, privacyPage, projectsPage, termsPage, settingsPage, type Example, type MachinesData, type MachineRow, type ProjectRow } from "./pages";
+import { adminPage, landing, page, privacyPage, projectsPage, startPage, termsPage, settingsPage, type Example, type MachinesData, type MachineRow, type ProjectRow } from "./pages";
 import { Host } from "./host";
 import { gitKey, lfsKey, meshKey, Project, snapshotKey } from "./project";
 import { stub } from "./rpc";
@@ -784,6 +785,32 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (typeof b.key !== "string" || !b.key.startsWith("tulep_")) return error("expected {key: \"tulep_…\", name}", 400, "copy the command from Settings → Your computers");
     return reply(await accounts(env).pairHost(b.key, typeof b.name === "string" ? b.name : "computer", typeof b.token === "string" ? b.token : undefined));
   }
+  // An agent that can read the web but has no terminal can still prepare a script for the user.
+  if (path === "/guide.md" && req.method === "GET") {
+    const guide = [
+      "# Using Tule from chat",
+      "If you have a terminal, use the Tule CLI and read `tule docs index`. Otherwise, prepare one self-contained shell script for the user to review and run on macOS, Linux or WSL. Explain what it installs and builds. Never request credentials in chat.",
+      "Adapt this example to the task. Choose a fresh project name. Stop on errors and leave existing projects alone. Only the remote machine has the Python modeling library.",
+      "```sh",
+      "set -eu",
+      'export PATH="$HOME/.local/bin:$PATH"',
+      `if ! tule ls >/dev/null 2>&1; then curl -fsSL ${origin}/cli.sh | sh; fi`,
+      "project=mounting-plate",
+      'tule new "$project"',
+      'tule up -p "$project"',
+      "tule ssh -p \"$project\" -- 'cat > src/part.py' <<'PY'",
+      "from tule import *",
+      "plate = rect(80, 40, center=True).round(5).extrude(6)",
+      "outputs.part('part', plate - cylinder(3, 20, center=True))",
+      "PY",
+      'tule build -p "$project"',
+      'tule save -p "$project" -m "Build mounting plate"',
+      'tule open -p "$project" --print',
+      "```",
+      "The user approves the first sign-in in their browser. If the installer reports a different CLI path, add that directory to PATH. Only report a successful build after seeing the result.",
+    ].join("\n");
+    return new Response([guide, SKILLS.modeling, SKILLS.outputs].join("\n\n"), { headers: { "Content-Type": "text/markdown; charset=utf-8" } });
+  }
   // the one command that adds a computer (curl -fsSL <origin>/install.sh | sh -s -- <key>), and the
   // one that installs and signs in the CLI (curl -fsSL <origin>/cli.sh | sh -s -- <code from the connector's info what=connect>)
   if (path === "/install.sh" || path === "/cli.sh") {
@@ -862,7 +889,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   // the funnel's clicks on the welcome steps (pages.ts sends them with sendBeacon)
   if (path === "/e" && req.method === "POST") {
     const k = url.searchParams.get("k") ?? "";
-    if (sameOrigin(req, url) && ["add_claude", "add_chatgpt", "copy_mcp"].includes(k)) await track(env, user, k);
+    if (sameOrigin(req, url) && ["add_claude", "add_chatgpt", "copy_mcp", "copy_prompt", "copy_cli"].includes(k)) await track(env, user, k);
     return new Response(null, { status: 204 });
   }
   // OpenAI's plugin directory proves we own the domain by fetching this token (plain text)
@@ -880,7 +907,12 @@ async function route(req: Request, env: Env): Promise<Response> {
     if ((req.method !== "GET" || req.headers.has("Upgrade")) && !sameOrigin(req, url)) return error("that request did not come from Tule", 403);
     return userApi(req, env, url, user, origin);
   }
-  if (path === "/") {
+  const setup = path === "/start" && req.method === "GET";
+  if (path === "/" || setup) {
+    if (setup && (user || req.headers.get("Sec-Fetch-Mode") !== "navigate")) {
+      if (user) await track(env, user, "welcome_views");
+      return startPage(user, origin, showcase(env));
+    }
     if (url.searchParams.get("from") === "share") await accounts(env).count("share_clicks"); // "Make your own" on a view-only link
     if (user) {
       if (!user.agent) await track(env, user, "welcome_views"); // the welcome steps are on the page until an agent connects
@@ -892,7 +924,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     const g = await accounts(env).createGuest(req.headers.get("CF-Connecting-IP") ?? "local");
     if ("error" in g) return landing(origin, g.error, showcase(env));
     await track(env, null, "welcome_views");
-    const res = projectsPage(g.user, [], origin, { shown: showcase(env), machines: await machinesData(env, g.user) });
+    const res = setup ? startPage(g.user, origin, showcase(env)) : projectsPage(g.user, [], origin, { shown: showcase(env), machines: await machinesData(env, g.user) });
     res.headers.append("Set-Cookie", setCookie(req, SESSION_COOKIE, g.session, 30 * 86400));
     return res;
   }

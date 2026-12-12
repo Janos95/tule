@@ -8,9 +8,13 @@ How it fits together: [DESIGN.md](DESIGN.md).
 
 ## Use it
 
-Add `https://tule.computer/mcp` to your agent as a custom connector (Claude, ChatGPT) or as a remote MCP
-server (Claude Code, Codex, Cursor). The agent then installs and signs in the `tule` CLI itself: the connector's
-`info` (what=connect) gives it the command.
+Open [Set up your agent](https://tule.computer/start), edit the example, and paste the copied prompt into
+Codex, Claude Code, Cursor or any agent with terminal and network access. Clear the example for setup alone.
+On first use, approve the CLI in your browser. No credentials go in the prompt.
+
+In a chat with web access but no terminal, the same prompt asks for a script you can review and run using
+[the chat guide](https://tule.computer/guide.md). You can still add `https://tule.computer/mcp` as a connector
+to manage projects. Its `info` tool (what=connect) provides a one-time CLI login for agents with a shell.
 
 By hand:
 

@@ -16,7 +16,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { sha256hex } from "./util";
 
-// agent: the account's agent has used the connector at least once (the pages stop offering setup)
+// agent: the account has connected via the CLI or MCP (the pages stop offering setup)
 export type User = { id: string; email: string; name: string; guest?: boolean; agent?: boolean };
 export type ProjectRef = { id: string; name: string; created: number };
 type Result = Record<string, unknown>;
@@ -99,7 +99,7 @@ export class Accounts extends DurableObject<Env> {
 
   /** Adds to a daily count for the admin dashboard: guests, signups, agents, projects, guest_projects, cpu_s, gpu_s,
    * share_views (a view-only link opened), share_clicks (its "Make your own"); the way to a connected agent: welcome_views
-   * (a projects page with the welcome steps), add_claude / add_chatgpt / copy_mcp (their buttons), connect_views (the
+   * (a projects page with the welcome steps), add_claude / add_chatgpt / copy_mcp / copy_prompt / copy_cli (their buttons), connect_views (the
    * connect page), connect_guests (Try without an account there), connect_allows (Allow). */
   count(key: string, n = 1) {
     this.sql.exec("INSERT INTO metrics_day VALUES (?, ?, ?) ON CONFLICT (day, key) DO UPDATE SET n = n + excluded.n", day(), key, n);
@@ -141,7 +141,7 @@ export class Accounts extends DurableObject<Env> {
     return m && m.user_id !== id ? this.user(m.user_id) : null;
   }
 
-  /** The connector was used (MCP initialize): remember the first time. */
+  /** First CLI sign-in or MCP initialization. */
   agentConnected(userId: string) {
     if (this.sql.exec("UPDATE users SET agent_seen = ? WHERE id = ? AND agent_seen IS NULL", Date.now(), userId).rowsWritten) this.count("agents");
   }
@@ -524,6 +524,7 @@ export class Accounts extends DurableObject<Env> {
       return { status: "approved", hostId: h.id, hostToken: h.token, name: h.name, email: u.email };
     }
     const { key } = await this.createApiKey(r.user_id, `CLI: ${r.client}`);
+    this.agentConnected(u.id);
     return { status: "approved", apiKey: key, email: u.email };
   }
 
@@ -750,9 +751,9 @@ export class Accounts extends DurableObject<Env> {
       machines: { computers: n(`SELECT COUNT(*) AS n FROM hosts WHERE 1 ${notIn("user_id")}`, ...internal), runpod: n(`SELECT COUNT(*) AS n FROM runpod WHERE 1 ${notIn("user_id")}`, ...internal), shares: n("SELECT COUNT(*) AS n FROM shares") },
       month: { month: m, cpuHours: hours(kind("cpu")?.seconds), gpuHours: hours(kind("gpu")?.seconds), gpuCost: Math.round((kind("gpu")?.cost ?? 0) * 100) / 100 },
       // last 7 days, from a link to an account: links opened, "Make your own" clicked, guests, their projects, agents connected, sign-ups
-      funnel: Object.fromEntries((["share_views", "share_clicks", "welcome_views", "add_claude", "add_chatgpt", "copy_mcp", "connect_views", "connect_guests", "connect_allows", "guests", "guest_projects", "agents", "signups"] as const).map((k) =>
+      funnel: Object.fromEntries((["share_views", "share_clicks", "welcome_views", "add_claude", "add_chatgpt", "copy_mcp", "copy_prompt", "copy_cli", "connect_views", "connect_guests", "connect_allows", "guests", "guest_projects", "agents", "signups"] as const).map((k) =>
         [k.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()), counts.filter((c) => c.key === k && c.day >= day(ago(6))).reduce((t, c) => t + c.n, 0)])) as
-        Record<"shareViews" | "shareClicks" | "welcomeViews" | "addClaude" | "addChatgpt" | "copyMcp" | "connectViews" | "connectGuests" | "connectAllows" | "guests" | "guestProjects" | "agents" | "signups", number>,
+        Record<"shareViews" | "shareClicks" | "welcomeViews" | "addClaude" | "addChatgpt" | "copyMcp" | "copyPrompt" | "copyCli" | "connectViews" | "connectGuests" | "connectAllows" | "guests" | "guestProjects" | "agents" | "signups", number>,
       days: days.map((d) => ({ day: d, shareViews: at(d, "share_views"), shareClicks: at(d, "share_clicks"), signups: at(d, "signups"), guests: at(d, "guests"), agents: at(d, "agents"), active: act.find((a) => a.day === d)?.n ?? 0, cpuHours: hours(at(d, "cpu_s")) })),
       top: this.all<{ email: string; cpu: number; gpu: number; cost: number; projects: number; agent: number | null; last: string | null }>(
         `SELECT u.email, COALESCE(c.seconds, 0) AS cpu, COALESCE(g.seconds, 0) AS gpu, COALESCE(g.cost, 0) AS cost,

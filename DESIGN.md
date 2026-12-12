@@ -3,9 +3,9 @@
 Tule is an engineering computer for your own AI agent. Each project gets an
 isolated machine with OpenCascade, Tule's Python modeling API and engineering
 libraries (topology optimization, FEA) preinstalled. Your agent
-manages projects through the Tule connector and works on the machine over
-SSH; everything in the project's `/workspace` is saved; a web viewer shows
-the project's outputs, live.
+manages projects through the CLI or the optional Tule connector and works on
+the machine over SSH. The machine saves the project's `/workspace` and a web
+viewer shows its outputs live.
 
 It is the successor to sprig and reuses the viewer, editor and project UI of
 [genau](https://github.com/Janos95/genau)'s web playground. genau's mesh
@@ -58,26 +58,21 @@ Tule does not run or bill for an agent. Users bring their own.
 1. **Open the site:** it is the projects page, with nothing to sign up for:
    a first visit makes a guest account (see "Guests") to try Tule with. **Sign
    in** with Google (GitHub: not built) to keep projects.
-2. **Add the connector** to the agent: in Claude or ChatGPT as a custom
-   connector (`https://<tule>/mcp`), in Claude Code as a remote MCP server or
-   the Tule plugin, in Codex/Cursor as a remote MCP server.
-3. **Link the agent to the account.** The first time the agent uses the
-   connector, the app opens Tule's sign-in page (MCP OAuth): the user signs
-   in with Google and approves "Allow Claude to manage your Tule projects".
-   That is the user's only step. The agent sets up its CLI itself:
-   `info` (what=connect) returns one command, `curl -fsSL <tule>/cli.sh | sh -s --
-   tulel_…`, that installs the CLI (with uv, else pip) from Tule's own
-   `/install/` wheel and signs it in with a code the connector approved in
-   advance (works once, for an hour). The user never opens a terminal, copies
-   a key or approves a code. Until the account's agent first uses the
-   connector (MCP `initialize` sets `users.agent_seen`), the projects page
-   shows a strip under the header: "Connect your agent", **Add to Claude**
-   (Claude's own link that opens "Add custom connector" with Tule's name and
-   address filled in; connectors live on the Claude account, so it also
-   reaches the desktop and mobile apps and Claude Code), **Add to ChatGPT**
-   (ChatGPT has no such link: it copies the address, opens chatgpt.com/plugins
-   and says to click + → Add custom MCP server), and the address as a
-   click-to-copy field. After that it is only in Settings.
+2. **Copy a prompt** from the projects page, `/start` or Settings. The user can
+   edit the example project, leave it blank for setup alone, or copy the
+   terminal command. The browser assembles the prompt locally. Only the
+   button clicked is counted, never the user's text.
+3. **Approve in the browser.** An agent with a shell checks `tule ls` and, if
+   needed, installs the CLI with `curl -fsSL <tule>/cli.sh | sh`. The existing
+   device flow prompts the user to check the code and approve. Only the CLI
+   receives the key. The agent reads `tule docs index` and continues with the
+   design. A chat with web access but no shell can use `/guide.md` to prepare
+   a script for the user to review and run.
+
+   MCP stays available for project management. A connected agent can call
+   `info` (what=connect) for a preapproved one-time CLI install command.
+   First CLI token redemption or MCP initialization sets `users.agent_seen`,
+   replacing the welcome panel with a link to `/start`.
 4. **Connect RunPod (optional)** in Tule's settings: paste a RunPod API key;
    Tule validates it and shows the balance. RunPod's own limits (prepaid
    balance, account spend limit) are the budget; Tule adds no cap of its own.
