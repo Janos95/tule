@@ -848,6 +848,11 @@ class Shape(Looks):
 
         return brep_to_mesh(self, tolerance, angular)
 
+    def to_genau(self, tolerance: float = 0.05, angular: float = 0.2):
+        """Tessellate once, then use Genau's exact mesh Booleans."""
+        from .genau import solid
+        return solid(self, tolerance, angular)
+
     def to_implicit(self, cell: float = 0.5, tolerance: float | None = None):
         """This part as a signed-distance ``tule.Implicit`` sampled every ``cell`` mm (through a mesh
         within ``tolerance``, default cell / 4): for smooth blends and offsets with implicits."""

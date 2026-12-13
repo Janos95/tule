@@ -46,6 +46,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libx11-6 gmsh
       - name: Fidget bindings (tule.sdf's engine; maturin builds them with the runner's Rust)
         run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0 && pip install ./fidget-py
+      - run: pip install --no-deps --no-index --find-links runtime/wheels genau==0.1.1
       - run: pip install -e "python[test]" -e "cli[test]"
       - run: python -m pytest -q -n auto python cli   # pytest-xdist: one worker per core
 
@@ -60,17 +61,17 @@ jobs:
         include:
           - flavor: cpu
             dockerfile: runtime/Dockerfile
-            check: import OCP, tule, tule_cli, tule_fidget, manifold3d, PIL, shutil; assert shutil.which('gmsh')
+            check: import OCP, tule, tule_cli, tule_fidget, genau, manifold3d, PIL, shutil; assert shutil.which('gmsh')
             runner: ubuntu-24.04
             platform: linux/amd64
           - flavor: cpu-arm64
             dockerfile: runtime/Dockerfile
-            check: import OCP, tule, tule_cli, tule_fidget, manifold3d, PIL, shutil; assert shutil.which('gmsh')
+            check: import OCP, tule, tule_cli, tule_fidget, genau, manifold3d, PIL, shutil; assert shutil.which('gmsh')
             runner: ubuntu-24.04-arm
             platform: linux/arm64
           - flavor: cuda
             dockerfile: runtime/Dockerfile.cuda
-            check: import OCP, tule, tule_cli, tule_fidget, manifold3d, PIL, scipy, cupy, shutil; assert shutil.which('gmsh')
+            check: import OCP, tule, tule_cli, tule_fidget, genau, manifold3d, PIL, scipy, cupy, shutil; assert shutil.which('gmsh')
             runner: ubuntu-24.04
             platform: linux/amd64
     env:

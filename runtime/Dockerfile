@@ -44,6 +44,10 @@ RUN pip install --no-cache-dir cadquery-ocp==8.0.1.1.0 numpy scipy scikit-image 
 # tule.sdf's Fidget bindings, from the stage above
 RUN --mount=from=fidget,source=/wheels,target=/tmp/wheels pip install --no-cache-dir /tmp/wheels/*.whl \
  && python -c 'import tule_fidget'
+# Prebuilt Genau (abi3). Install only the wheel for the target machine.
+RUN --mount=type=bind,source=runtime/wheels,target=/tmp/genau \
+    pip install --no-cache-dir --no-deps --no-index --find-links /tmp/genau genau==0.1.1 \
+ && python -c 'import genau as g; assert g.cut(g.box(2), g.box(1)).removed.volume == 1'
 RUN --mount=type=bind,source=python,target=/tmp/py,rw pip install --no-cache-dir --no-deps /tmp/py \
  && echo /workspace > "$(python -c 'import site; print(site.getsitepackages()[0])')/workspace.pth"
 # (any script imports the project's lib/, as under tule build; appended, so it shadows nothing)

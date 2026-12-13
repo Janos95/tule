@@ -1002,6 +1002,11 @@ class Mesh(Looks):
             pass
         return s.named(self.name, self.color) if self.name or self.color else s
 
+    def to_genau(self):
+        """Read the closed, oriented triangles as a Genau solid."""
+        from .genau import solid
+        return solid(self)
+
     def to_implicit(self, cell: float = 0.5, band: float | None = None):
         """A signed-distance implicit sampled on a grid of ``cell`` mm (trilinear between samples):
         loses detail under a cell, regions and tags."""

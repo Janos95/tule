@@ -341,6 +341,9 @@ def part(name: str, shape: Union[Shape, Mesh], fmt: str | None = None, title: st
     ``studio=True`` opens the browser viewer in Studio. For a specific angle use
     ``studio={"azimuth": -130, "elevation": 13, "fov": 27}`` in degrees.
     """
+    from . import genau
+    if genau.is_solid(shape):
+        shape = genau.mesh(shape)
     if isinstance(shape, Instances):
         return assembly(name, Assembly(shape), fmt=fmt or "step", title=title, studio=studio)
     if isinstance(shape, Assembly):
@@ -536,6 +539,9 @@ class Sequence:
 
     def add(self, shape: Shape | None = None, *, mesh: tuple | None = None, label: str | None = None, **values: float) -> str:
         """Add a frame from a Shape, a ``Mesh`` or raw ``mesh=(positions, triangles)``; ``values`` are plotted."""
+        from . import genau
+        if genau.is_solid(shape):
+            shape = genau.mesh(shape)
         i = len(self.frames)
         if isinstance(shape, Mesh):
             shape, mesh = None, shape
