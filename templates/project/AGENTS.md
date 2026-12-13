@@ -255,7 +255,7 @@ Optional: without it one file is a part, numbered files a sequence, several an a
 
 - **Overlay faces** are keyed by face id (`"12"` is `f12`). Give a `role` (`load`, `fixed`, `keep`, `avoid`, …) or a `severity` (`error`, `warning`, `info`, `ok`), and a short `label`. An arrow points along `dir` and ends at `at`.
 - **Values:** a face with only a number `value` is colored blue (low) to red (high), from `scale.min` to `scale.max` (default: their range), named by `scale.label` and `scale.unit`; stress: `tule docs fea`.
-- **Looks:** glass: color with opacity (`"#8da0aa66"`); `material="steel"`, `"polished"`, `"satin"`, `"ceramic-tile"` (`tule docs Shape.with_material`).
+- Use `"#8da0aa66"` for glass and `material="steel"` for metal. For lighting see `tule docs studio`.
 - **Plates**: `"plate": {"parts": {"pin": 4}, "printer": …, "estimate": …}` (`tule docs outputs.plate`); a part's `{"down": "base"}` lays that tagged face down.
 - **Sequences**: `"status": "running"` while frames come, then `"done"` (or `"failed"`). A frame is a `file`, or `"parts": [{"file", "name", "color", "transform"}]` (4x4, row-major).
 
