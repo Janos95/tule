@@ -2,6 +2,7 @@
 
 import json
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -10,6 +11,20 @@ from PIL import Image
 from tule_cli import main
 from tule_cli.camera import Camera, basis, direction_angles, fit_distance, matches, parse_cam, parse_size, project, split_copy
 from tule_cli.render import VIEWS, Part, prepare, render_camera, select
+
+
+def test_remote_screenshot_uses_the_base_cli_without_render_dependencies(monkeypatch):
+    from tule_cli import machine
+
+    calls = []
+    monkeypatch.delitem(sys.modules, "tule_cli.camera", raising=False)
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    monkeypatch.setattr(machine, "remote", lambda args, argv, out: calls.append((argv, out)))
+    main(["screenshot", "-p", "plate", "--output", "replay", "--frame", "8", "--size", "960x540", "-o", "view.png"])
+    (argv, out), = calls
+    assert out == "view.png" and argv[argv.index("--size")+1] == "960x540"
+    assert argv[argv.index("--frame")+1] == "8" and argv[argv.index("--output")+1] == "replay"
 
 
 def test_the_orbit_puts_the_eye_where_azimuth_and_elevation_say():

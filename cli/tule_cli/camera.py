@@ -21,8 +21,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
-import numpy as np
+# The desktop CLI also parses camera options when rendering on a Tule
+# machine. Only the local geometry calculations require the render extra.
+if TYPE_CHECKING:
+    import numpy as np
 
 FOV = 30.0  # the viewer's (web/src/viewer.js)
 MAX_EL = 89.99
@@ -42,6 +46,8 @@ class Camera:
 
     @property
     def eye(self) -> np.ndarray:
+        import numpy as np
+
         return np.asarray(self.target, dtype=np.float64) + self.distance * self.basis()[2]
 
     def param(self) -> str:
@@ -70,6 +76,8 @@ def clamp_elevation(el: float) -> float:
 
 def basis(azimuth: float, elevation: float) -> np.ndarray:
     """Rows: screen right, screen up, toward the viewer (from the target to the eye)."""
+    import numpy as np
+
     a, e = math.radians(azimuth), math.radians(clamp_elevation(elevation))
     back = np.array([math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)])
     right = np.array([-math.sin(a), math.cos(a), 0.0])
@@ -79,6 +87,8 @@ def basis(azimuth: float, elevation: float) -> np.ndarray:
 
 def direction_angles(d) -> tuple[float, float]:
     """(azimuth, elevation) of a direction from the target toward the eye."""
+    import numpy as np
+
     d = np.asarray(d, dtype=np.float64)
     d = d / np.linalg.norm(d)
     el = math.degrees(math.asin(max(-1.0, min(1.0, d[2]))))
@@ -87,6 +97,8 @@ def direction_angles(d) -> tuple[float, float]:
 
 
 def from_eye(eye, target, fov: float = FOV) -> Camera:
+    import numpy as np
+
     eye, target = np.asarray(eye, dtype=np.float64), np.asarray(target, dtype=np.float64)
     az, el = direction_angles(eye - target)
     return Camera(az, el, float(np.linalg.norm(eye - target)), tuple(float(v) for v in target), fov)
@@ -140,6 +152,8 @@ def parse_size(text, default_aspect: float | None = None) -> tuple[int, int | No
 def fit_distance(lo, hi, cam: Camera, aspect: float, margin: float = FIT_MARGIN) -> float:
     """The distance at which the box [lo, hi] fits in the view (every corner inside, with a margin),
     looking at cam.target from cam's direction, through a perspective of cam.fov and aspect W/H."""
+    import numpy as np
+
     R = cam.basis()
     tv = math.tan(math.radians(cam.fov) / 2)
     th = tv * aspect
@@ -154,6 +168,8 @@ def fit_distance(lo, hi, cam: Camera, aspect: float, margin: float = FIT_MARGIN)
 
 def project(points, cam: Camera, W: int, H: int):
     """Pixel x, y (from the top left) and depth along the view (mm; > 0 in front) of world points."""
+    import numpy as np
+
     P = np.atleast_2d(np.asarray(points, dtype=np.float64)) - cam.eye
     R = cam.basis()
     x, y, z = P @ R[0], P @ R[1], -(P @ R[2])
