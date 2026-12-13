@@ -9,6 +9,8 @@ on:
       - "web/src/snapshot.js"
       - "web/src/studio*.js"
       - "web/test/studio.mjs"
+      - "web/src/replay*.js"
+      - "web/test/replay.mjs"
       - "skills/**"
       - "templates/project/AGENTS.md"
       - ".github/workflows/control.yml"
@@ -38,4 +40,4 @@ jobs:
       - name: Check dashboard, project views and sharing
         run: node --test control/test/*.mjs
       - name: Check the browser renderer's scene data
-        run: node --test web/test/studio.mjs
+        run: node --test web/test/*.mjs

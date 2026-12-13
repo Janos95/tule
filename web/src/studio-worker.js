@@ -79,6 +79,14 @@ export function buildStudioScene(parts, frame) {
     }
   }
 
+  const result = hierarchy(centre, low, high, order, faces);
+  return result && { points, normals, ...result, materials };
+}
+
+// A shared packed layout for the CAD fragment shader and the replay compute
+// shader. The leaf ranges are offsets in the reordered triangle array.
+function hierarchy(centre, low, high, order, faces) {
+  const nf = order.length;
   const bins = new Uint32Array(BINS);
   const lo = new Float32Array(BINS * 3),
     hi = new Float32Array(BINS * 3);
@@ -213,11 +221,70 @@ export function buildStudioScene(parts, frame) {
     const i = order[j] * 4;
     for (let k = 0; k < 4; ++k) triangles[4 * j + k] = faces[i + k];
   }
-  return { points, normals, triangles, bounds, materials };
+  return { triangles, bounds };
+}
+
+// Replay packets can contain several generations of a corner. Compact just
+// the live indices of this frame and transform them on a background thread.
+// Octahedral normals share one 16-byte storage element with each world point.
+export function buildReplayScene(pages, maxBytes) {
+  let nf = 0, nv = 0;
+  for (const p of pages) {
+    const used = new Uint8Array(p.vertices.byteLength / 20);
+    if (p.indices.length % 3 || p.vertices.byteLength % 20) throw new Error("Invalid replay triangles");
+    nf += p.indices.length / 3;
+    for (let i=0; i<p.indices.length; i++) {
+      const j = p.indices[i];
+      if (j >= used.length) throw new Error("Invalid replay vertex");
+      if (!used[j]) { used[j] = 1; nv++; }
+    }
+  }
+  if (!nf || nf > 10000000 || Math.max(nf, nv) * 16 > maxBytes) return null;
+  const points = new Float32Array(nv * 4), bits = new Uint32Array(points.buffer);
+  const faces = new Uint32Array(nf * 4), order = new Uint32Array(nf);
+  const centre = new Float32Array(nf * 3), low = new Float32Array(nf * 3), high = new Float32Array(nf * 3);
+  let v = 0, f = 0;
+  for (const p of pages) {
+    const m = p.matrix, rows = new Uint32Array(p.vertices.byteLength / 20);
+    const xyz = new Float32Array(p.vertices.buffer), n = new Int16Array(p.vertices.buffer);
+    for (let i=0; i<p.indices.length; i+=3, f++) {
+      for (let t=0; t<3; t++) {
+        const id = p.indices[i+t];
+        if (!rows[id]) {
+          const k = 5*id, j = 10*id+6;
+          const x = xyz[k], y = xyz[k+1], z = xyz[k+2];
+          for (let d=0; d<3; d++) {
+            const r = 4*d;
+            points[4*v+d] = m[r]*x + m[r+1]*y + m[r+2]*z + m[r+3];
+            if (!Number.isFinite(points[4*v+d])) throw new Error("Invalid placement");
+          }
+          const a = n[j], b = n[j+1], c = n[j+2];
+          const nx = m[12]*a+m[13]*b+m[14]*c, ny = m[16]*a+m[17]*b+m[18]*c, nz = m[20]*a+m[21]*b+m[22]*c;
+          const inv = 1 / (Math.abs(nx)+Math.abs(ny)+Math.abs(nz) || 1);
+          const u = nz < 0 ? (nx < 0 ? -1 : 1)*(1-Math.abs(ny)*inv) : nx*inv;
+          const w = nz < 0 ? (ny < 0 ? -1 : 1)*(1-Math.abs(nx)*inv) : ny*inv;
+          bits[4*v+3] = (Math.round(u*32767)&65535) | (Math.round(w*32767)<<16);
+          rows[id] = ++v;
+        }
+        faces[4*f+t] = rows[id]-1;
+      }
+      faces[4*f+3] = n[10*p.indices[i]+9];
+      order[f] = f;
+      for (let j=0; j<3; j++) {
+        const x = points[faces[4*f]*4+j], y = points[faces[4*f+1]*4+j], z = points[faces[4*f+2]*4+j];
+        low[3*f+j] = Math.min(x,y,z);
+        high[3*f+j] = Math.max(x,y,z);
+        centre[3*f+j] = (x+y+z)/3;
+      }
+    }
+  }
+  const bvh = hierarchy(centre, low, high, order, faces);
+  if (!bvh || bvh.bounds.byteLength > maxBytes || bvh.triangles.byteLength > maxBytes) return null;
+  return { points, ...bvh };
 }
 
 if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope)
   self.onmessage = ({ data }) => {
-    const out = buildStudioScene(data.parts, data.frame);
+    const out = data.replay ? buildReplayScene(data.replay, data.limit) : buildStudioScene(data.parts, data.frame);
     self.postMessage(out, out ? Object.values(out).map((v) => v.buffer) : []);
   };

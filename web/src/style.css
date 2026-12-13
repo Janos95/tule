@@ -950,3 +950,73 @@ select.field-pick { height: 24px; max-width: 100%; font: inherit; font-size: var
 .empty-hint q { color: var(--text); }
 .empty-hint .muted { color: var(--muted); font-size: var(--fs-small); }
 .empty-hint a { color: var(--link); }
+
+/* Seekable 3D replay. The scene stays clear when the toolbar is idle. */
+.replay {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  container-type: inline-size; color: var(--text); background: var(--bg);
+}
+.rp-scene { flex: 1; min-height: 0; position: relative; background: linear-gradient(160deg, #f0f3f6, #fcfcfd); }
+.rp-view { position: absolute; inset: 0; outline: none; touch-action: none; overflow: hidden; }
+.rp-view canvas { width: 100%; height: 100%; display: block; }
+.rp-toolbar { position: absolute; top: 14px; right: 14px; display: flex; gap: 4px; }
+.replay button, .replay select {
+  border: 1px solid transparent; border-radius: 7px; background: none; color: var(--text);
+  height: 30px; padding: 0 6px; font: inherit; font-size: var(--fs-body); cursor: pointer;
+}
+.replay button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; gap: 5px; }
+.replay button[hidden], .replay [hidden] { display: none; }
+.rp-toolbar button { background: color-mix(in srgb,var(--bg) 86%, transparent); border-color: var(--line); }
+.replay .rp-studio { padding: 0 10px; font-weight: 500; }
+.rp-studio[aria-pressed=true] svg { color: var(--accent); }
+.replay button:hover, .replay select:hover, .replay button:focus-visible { background: var(--hover); border-color: var(--line-strong); }
+.replay :focus-visible { outline-color: var(--accent); }
+.rp-notice {
+  position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+  background: var(--bg); font-size: var(--fs-small); padding: 7px 13px; border-radius: 7px;
+  max-width: 90%; width: max-content; border: 1px solid var(--line);
+}
+.rp-notice.error { color: var(--danger); }
+.rp-transport { border-top: 1px solid var(--line); padding: 5px 16px 10px; }
+.rp-line { height: 24px; position: relative; display: flex; align-items: center; }
+.rp-track {
+  appearance: none; height: 24px; background: transparent; margin: 0; padding: 0; width: 100%; cursor: pointer;
+  border: 0; outline-offset: 2px; accent-color: var(--accent);
+}
+.rp-track::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 3px;
+  background: linear-gradient(to right,var(--accent) var(--progress),var(--line) var(--progress));
+}
+.rp-track::-moz-range-track { height: 4px; background: var(--line); }
+.rp-track::-moz-range-progress { height: 4px; background: var(--accent); }
+.rp-track::-webkit-slider-thumb {
+  appearance: none; background: var(--accent); width: 12px; height: 12px;
+  border-radius: 50%; margin-top: -4px; box-shadow: 0 0 0 1.5px var(--bg);
+}
+.rp-marks { position: absolute; pointer-events: none; left: 6px; right: 6px; height: 4px; }
+.rp-marks i { position: absolute; width: 2px; height: 4px; background: var(--bg); }
+.rp-row { display: flex; align-items: center; gap: 3px; font-size: var(--fs-body); }
+.rp-row .rp-play { color: var(--bg); background: var(--navy); margin-right: 3px; width: 32px; height: 32px; border-radius: 50%; }
+.rp-row .rp-play:hover, .rp-row .rp-play:focus-visible { color: var(--bg); background: var(--text); }
+.rp-time, .rp-frame, .rp-label { color: var(--muted); white-space: nowrap; font-size: var(--fs-small); }
+.rp-time { margin: 0 10px 0 5px; font-variant-numeric: tabular-nums; }
+.rp-row select { font-weight: 500; padding-inline: 6px 1px; }
+.rp-chapter { max-width: 32%; }
+.rp-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-inline: 6px; }
+.rp-frame { display: inline-flex; gap: 6px; align-items: center; margin-right: 10px; }
+.rp-frame input {
+  padding: 5px 3px; border-radius: 5px; text-align: center; font: inherit;
+  font-variant-numeric: tabular-nums; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+}
+@container (max-width: 650px) {
+  .rp-transport { padding-inline: 9px; padding-bottom: max(7px, env(safe-area-inset-bottom)); }
+  .rp-row { gap: 0; }
+  .rp-frame, .rp-back, .rp-forward { display: none !important; }
+  .rp-time { margin: 0 5px; }
+  .rp-toolbar { top: 8px; right: 8px; }
+  .rp-chapter { max-width: 40%; }
+}
+@container (max-width: 440px) {
+  .rp-label { visibility: hidden; margin: 0; }
+  .rp-chapter { max-width: calc(100% - 205px); }
+}

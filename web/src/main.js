@@ -516,6 +516,7 @@ function prepare(list) {
     const field = new Set((Array.isArray(o.meta?.fields) ? o.meta.fields : []).flatMap((x) => [x?.file, ...Object.values(x?.mesh && typeof x.mesh === "object" ? x.mesh : {})]));
     // and an assembly's placements of copies (a .npy): read with the part, not a view
     for (const p of Array.isArray(o.meta?.parts) ? o.meta.parts : []) if (typeof p?.transforms === "string") field.add(p.transforms);
+    if (o.meta?.kind === "replay") for (const f of all) if (/^(scene\.tgr|p\d{6}\.tgd)$/.test(f.file)) field.add(f.file);
     return { ...o, root, id: root === "outputs" ? o.name : `${root}/${o.name}`, files: all.filter((f) => f.type === "geometry"), docs: all.filter((f) => f.type !== "geometry" && !field.has(f.file)), fields: all.filter((f) => field.has(f.file)) };
   });
 }
@@ -523,6 +524,10 @@ function prepare(list) {
 /** What an entry can show: its geometry in 3D, each other file, and a failed build's log. */
 function views(o) {
   const v = [];
+  if (o.meta?.kind === "replay") {
+    const index = o.fields.find((f) => f.file === "scene.tgr");
+    if (index) v.push({ id: "replay", label: "3D replay", type: "replay", f: index });
+  }
   // a document named after the output is what it is for (shopping-list/shopping-list.md): it opens first, the 3D after it
   // (a set of parts with their drawings opens on the first drawing); data beside a model (motion.csv, plate.gcode)
   // and motions and plates open on the 3D
@@ -584,6 +589,7 @@ const ICONS = {
 
 /** An entry's icon: its geometry's kind, else its file's type (a folder of several). */
 function iconOf(o) {
+  if (kindOf(o) === "replay") return ICONS.sequence;
   if (o.files.length) return ICONS[kindOf(o)] ?? ICONS.part;
   if (o.docs.length === 1) return TYPE_ICONS[o.docs[0].type] ?? TYPE_ICONS.file;
   const types = new Set(o.docs.map((f) => f.type));
@@ -601,6 +607,10 @@ function fact(o) {
   if (o.build?.state === "stale" && o.build.why !== "never built" && (o.files.length || o.docs.length)) return ["out of date", "warning"];
   if (o.build?.state === "stale" && o.build.why === "never built") return ["not built", ""];
   if (changed(o).length) return ["check again", "warning"];
+  if (kindOf(o) === "replay" && o.meta.frameCount > 0 && o.meta.fps > 0) {
+    const secs = Math.floor(o.meta.frameCount / o.meta.fps);
+    return [Math.floor(secs/60)+":"+String(secs%60).padStart(2,"0"), ""];
+  }
   if (!o.files.length) return ["", ""];
   const kind = kindOf(o);
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -647,7 +657,7 @@ function renderList() {
   const all = state.outputs;
   // without a link to one: the model that changed last (else the output): a check's report is rebuilt after the model
   const recent = all.filter((o) => o.root === "outputs").sort((a, b) => (b.changed ?? 0) - (a.changed ?? 0));
-  const newest = recent.find((o) => o.files.length) ?? recent[0];
+  const newest = recent.find((o) => o.files.length || kindOf(o) === "replay") ?? recent[0];
   if (state.wanted == null && newest) state.wanted = newest.id; // once: the view doesn't jump while the agent works
   // a link may name work/ or inputs/ entries without their folder (?o=shopping for work/shopping)
   let wanted = [state.wanted, `work/${state.wanted}`, `inputs/${state.wanted}`].find((id) => all.some((o) => o.id === id));
@@ -743,7 +753,7 @@ function entry(list, o, group = null) {
       b.setAttribute("aria-expanded", String(open));
       b.classList.toggle("open", open);
     }
-    const kinds = [o.files.length ? kindOf(o) : null, ...o.docs.map((f) => f.file)].filter(Boolean);
+    const kinds = [o.files.length || kindOf(o) === "replay" ? kindOf(o) : null, ...o.docs.map((f) => f.file)].filter(Boolean);
     b.title = [o.meta?.title, `${o.root}/${o.name}${kinds.length ? ` · ${kinds.join(", ")}` : ""}`, o.error, staleness(o)].filter(Boolean).join("\n");
     b.addEventListener("click", () => {
       // shown already: a click folds or unfolds its views and parts (it stays so when you come back)
@@ -908,6 +918,7 @@ function remember() {
   if (state.frame > 0) u.searchParams.set("frame", String(state.frame + 1));
   else u.searchParams.delete("frame");
   if (!wantCam) u.searchParams.delete("cam"); // the link's camera, once used, is not this view's
+  u.searchParams.delete("orbit");
   history.replaceState(null, "", u);
 }
 
@@ -950,6 +961,7 @@ const WHOLE = 1 << 30; // read the whole file: the agent refuses one larger than
 let pageKey = null; // what the page shows (entry, view, content)
 let pageRun = null; // the render in flight or done; a newer one replaces it
 let pageCleanup = null;
+let replay = null;
 const reads = new Map(); // hash -> Promise<ArrayBuffer>: a small file is read from the machine once
 function readFile(f) {
   if (!reads.has(f.hash)) {
@@ -974,7 +986,8 @@ function closePage() {
 }
 /** A view that is not 3D: the page over the stage. */
 async function showPage(o, v) {
-  const key = `${o.id}|${v?.id}|${v?.f?.hash ?? ""}|${v?.type === "log" ? o.build?.log : ""}`;
+  const revision = v?.type === "replay" ? o.meta.archive ?? o.fields.map(f=>f.hash).join("|") : "";
+  const key = `${o.id}|${v?.id}|${v?.f?.hash ?? ""}|${v?.type === "log" ? o.build?.log : revision}`;
   $("stage").classList.add("paged");
   if (state.shown !== "page") {
     state.shown = "page";
@@ -982,7 +995,7 @@ async function showPage(o, v) {
     clearStage();
   }
   if (key === pageKey) return;
-  offerDownload(v?.f ? [v.f, ...extras(o).filter((f) => f !== v.f)] : extras(o));
+  offerDownload(v?.f && v.type !== "replay" ? [v.f, ...extras(o).filter((f) => f !== v.f)] : extras(o));
   pageKey = key;
   state.drawn = null;
   setStatus(""); // a 3D view's "Loading…" or error is not this page's
@@ -996,6 +1009,48 @@ async function showPage(o, v) {
   body.className = "page-body";
   if (!v) {
     body.append(Object.assign(document.createElement("p"), { className: "page-empty", textContent: o.build?.state === "stale" && o.build.why === "never built" ? `Not built yet: tule build ${o.name}` : o.build ? "Nothing to show yet." : "Empty." }));
+  } else if (v.type === "replay") {
+    const { Replay } = await import("./replay.js");
+    if (pageRun !== run) return;
+    page.append(body);
+    const archive = o.meta.archive;
+    const files = new Map(o.fields.map(f => [f.file, f]));
+    const params = new URLSearchParams(location.search);
+    const camera = parseCam(params.get("orbit"));
+    const read = async (id, signal) => {
+      if (archive != null) {
+        if (typeof archive !== "string" || !/^[a-f0-9]{64}$/.test(archive)) throw new Error("Invalid replay archive");
+        const path = "/replays/" + archive + "/" + id;
+        const r = shareToken ? await fetch("/api/share/" + shareToken + path, { signal }) :
+          await auth.api("/api/projects/" + project + path, { signal });
+        if (!r.ok) throw new Error("This link no longer has access to that replay");
+        return r.arrayBuffer();
+      }
+      const f = files.get("p" + String(id).padStart(6, "0") + ".tgd");
+      if (!f || f.size > 12 << 20) throw new Error("Missing or invalid replay packet " + id);
+      return (await readFile(f)).slice(0); // transfer a copy to the decoder, keep the cached file usable
+    };
+    if (v.f.size > 12 << 20) {
+      body.className = "page-body page-error";
+      body.textContent = "Replay index is too large";
+      return;
+    }
+    replay = new Replay(body, {
+      name: o.id, frame: state.frame, index: () => readFile(v.f), read,
+      camera: camera && { ...camera, width: camera.distance }, studio: params.get("studio") !== "0",
+      present: () => { state.drawn = "page"; },
+      failed: () => { state.drawn = null; },
+      change: (frame, on) => {
+        state.frame = frame;
+        studioChoices.set(o.id, on);
+        const u = new URL(location.href);
+        u.searchParams.set("frame", String(frame+1));
+        u.searchParams.set("studio", on ? "1" : "0");
+        if (u.href !== location.href) history.replaceState(null, "", u);
+      },
+    });
+    pageCleanup = () => { replay.close(); replay = null; };
+    return;
   } else if (v.type === "log") {
     // the error and the script line first, in plain words; the traceback folded under it (without its ^^^^ marker lines)
     const log = o.build.log.split("\n").filter((l) => !/^\s*[~^]+\s*$/.test(l)).join("\n");
@@ -1326,6 +1381,7 @@ const camParam = (c) => [c.azimuth, c.elevation, c.distance, ...c.target, c.fov]
 
 /** A link to this output from this camera, with the hidden parts. */
 function viewLink() {
+  if (replay) return replay.viewLink();
   const u = new URL(location.href);
   if (studioOutput && (viewer.studioOn || studioChoices.has(studioOutput.id))) u.searchParams.set("studio", viewer.studioOn ? "1" : "0");
   if (studioOutput && kindOf(studioOutput) === "sequence") u.searchParams.set("frame", String(state.frame + 1));
@@ -1444,17 +1500,33 @@ viewer?.controls.addEventListener("start", () => {
 //   tule.capture({width: 1600, height: 1200, ...camera}) a PNG data URL, exactly that size, as tule screenshot frames it
 //                                                        (no floor grid unless grid: true; the view is left as it was)
 window.tule = {
+  replay(options = {}) {
+    if (!replay) return null;
+    if (options.frame != null) return replay.seek(options.frame-1)?.then(() => replay?.state());
+    if (options.play != null) replay.play(options.play);
+    return replay.state();
+  },
   studio(on) {
+    if (replay) {
+      if (on !== undefined) replay.setStudio(on);
+      return replay.state();
+    }
     if (on !== undefined) chooseStudio(on);
     return viewer?.studioState() ?? null;
   },
   async captureStudio() {
+    if (replay) return replay.capture();
     await studioReady;
     return (await viewer?.studioImage())?.toDataURL("image/png") ?? null;
   },
-  getCamera: () => (viewer ? { ...viewer.orbit(), cam: camParam(viewer.orbit()) } : null),
+  getCamera: () => replay ? replay.orbit?.options() : (viewer ? { ...viewer.orbit(), cam: camParam(viewer.orbit()) } : null),
   setCamera(c) {
     const cam = typeof c === "string" ? parseCam(c) : c;
+    if (replay && cam) {
+      replay.orbit.set({ ...replay.orbit.options(), ...cam, width: cam.width ?? cam.distance ?? replay.orbit.options().width });
+      replay.invalidate();
+      return replay.orbit.options();
+    }
     if (!cam) throw new Error("a camera is {azimuth, elevation, distance, target: [x, y, z], fov} or \"az,el,distance,tx,ty,tz[,fov]\"");
     viewer?.setOrbit(cam);
     return window.tule.getCamera();
@@ -1469,8 +1541,9 @@ window.tule = {
   },
   viewLink: () => (viewer ? viewLink() : null),
   ready: () =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       const check = () => {
+        if (replay?.failure) return reject(new Error(replay.failure));
         const ready = state.shown === "page" || (!wantCam && state.meshes.length);
         if (ready && state.shown && state.drawn === state.shown) resolve(true);
         else setTimeout(check, 100);
@@ -1478,11 +1551,13 @@ window.tule = {
       check();
     }),
   capture({ width = 1200, height = 900, grid = false, background, ...camera } = {}) {
+    if (replay) return replay.capture();
     const cam = typeof camera.cam === "string" ? parseCam(camera.cam) : Object.keys(camera).length ? camera : null;
     return viewer?.shot(width, height, cam, { grid, ...(background ? { background } : {}) }).toDataURL("image/png") ?? null;
   },
 };
 document.addEventListener("keydown", (e) => {
+  if (replay) return;
   if (e.target.closest?.("input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "f" || e.key === "F") viewer?.fit();
   if (e.key === "s" || e.key === "S") setSection(viewer?.section ? null : { axis: "y", offset: null, flip: false });
