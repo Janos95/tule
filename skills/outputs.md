@@ -60,6 +60,19 @@ Optional: without it one file is a part, numbered files a sequence, several an a
 - **Plates**: `"plate": {"parts": {"pin": 4}, "printer": …, "estimate": …}` (`tule docs outputs.plate`); a part's `{"down": "base"}` lays that tagged face down.
 - **Sequences**: `"status": "running"` while frames come, then `"done"` (or `"failed"`). A frame is a `file`, or `"parts": [{"file", "name", "color", "transform"}]` (4x4, row-major).
 
+## Studio lighting in the browser
+
+Use **Studio** for a finished assembly. Orbit or play a motion study as usual. Once the camera and parts stop, supported GPUs refine the lighting and reflections. **Download → Studio image** saves the current view as a PNG. Switch Studio off for grid lines and edges. Section cuts, highlighted faces and analysis overlays use the CAD view automatically.
+
+```python
+panel = box(300, 120, 12).named("birch", "#c7a478", material={"grain": [1, 0, 0], "roughness": .48})
+outputs.part("panel", panel, studio={"azimuth": -125, "elevation": 24, "fov": 27})
+```
+
+Pass `studio=True` to `outputs.part`, `outputs.assembly` or `outputs.sequence` to start in Studio with automatic framing. A dict sets the initial camera in degrees. In a handwritten `output.json`, put `"studio"` at the top level. Use `?studio=1` or `?studio=0` on a viewer link to override the initial mode.
+
+A part's `material` dict can include a clear `coat` from 0 to 1, `emission` from 0 to 5 for self-lit surfaces, or a wood `grain` direction in the file's local coordinates. Use a single tinted sheet with a colour such as `"#32665e38"` for thin glass. Each surface contributes a reflection. Studio changes presentation only. The model, exported geometry, dimensions and face IDs stay the same.
+
 ## Tables, charts, documents, images
 
 Other files get their own view: `.csv`, `.tsv` or a `.json` list of records: a table; `*.vl.json`: a Vega-Lite chart; `.md`: a document (`![](mass.vl.json)` draws a chart, table or image in place; `outputs.picture(asm, f"{d}/step-1.png", view="front")`); PDF (a drawing: `tule docs drawings`), text, images; anything else: a download.

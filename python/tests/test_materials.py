@@ -81,3 +81,41 @@ def test_an_assembly_takes_one_material_for_all():
     a = Assembly(box(1, 1, 1).named("a"), cylinder(1, 2).named("b")).named("kit", material="aluminium")
     assert all(p.material == {"metal": 1.0, "roughness": MATERIALS["aluminium"][1]} for _, p in a.parts())
     assert all(p.material["metal"] == 0 for _, p in a.with_material("rubber").parts())
+
+
+def test_studio_metadata_is_optional_and_roundtrips(outdir):
+    board = box(100, 50, 8).named("board", "#bc985e", material={"grain": (0, 2, 0), "coat": .25})
+    paint = board.with_material({"coat": .7, "metal": .2, "emission": 1.25}, roughness=.3)
+    assert paint.material == {"metal": .2, "roughness": .3, "coat": .7, "emission": 1.25}
+    assert board.with_material(roughness=.5).material["grain"] == [0, 1, 0]
+    view = {"azimuth": -121, "elevation": 10, "fov": 27}
+    outputs.part("raw", board)
+    outputs.part("panel", board.to_mesh(.2), studio=True)
+    outputs.assembly("detail", [paint], studio=view)
+    outputs.part("copies", board.placed(at=[(0, 0, 10), (100, 0, 10)]), studio=True)
+    with outputs.sequence("travel", studio=view) as seq:
+        seq.add(board)
+        seq.add(board.at(0, 120, 0))
+
+    def read(key):
+        return json.loads((outdir / key / "output.json").read_text())
+
+    assert "studio" not in read("raw")
+    assert read("panel")["studio"] is True and read("copies")["studio"] is True
+    assert Mesh.load(str(outdir / "panel" / read("panel")["file"])).material == board.material
+    assert read("detail")["studio"] == read("travel")["studio"] == view
+    assert read("travel")["frames"][1]["parts"][0]["material"] == board.material
+
+
+@pytest.mark.parametrize("material", [{"coat": 2}, {"emission": -1}, {"grain": [0, 0, 0]},
+                                      {"grain": [1, 2]}, {"grain": [float("nan"), 1, 0]}])
+def test_studio_rejects_invalid_finishes(material):
+    with pytest.raises(TuleError):
+        box(1, 1, 1).with_material(material)
+
+
+@pytest.mark.parametrize("view", ["yes", {"angle": 1}, {"azimuth": 32}, {"fov": 0}, {"fov": float("inf")}])
+def test_invalid_studio_view_leaves_no_output(outdir, view):
+    with pytest.raises(TuleError):
+        outputs.part("broken", box(1, 1, 1), studio=view)
+    assert not (outdir / "broken").exists()

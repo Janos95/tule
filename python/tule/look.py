@@ -7,6 +7,8 @@ beside the part's color (``output.json``, a PLY's header); a part without one lo
 
 from __future__ import annotations
 
+import math
+
 from .errors import TuleError
 
 
@@ -74,12 +76,15 @@ def parse_material(material=None, metal=None, roughness=None, base: dict | None 
         mt, r, color = MATERIALS[key]
         m = {"metal": mt, "roughness": r}
     elif isinstance(material, dict):
-        extra = set(material) - {"metal", "roughness", "metalness"}
+        extra = set(material) - {"metal", "roughness", "metalness", "coat", "emission", "grain"}
         if extra:
-            raise TuleError(f"a material has metal and roughness, not {', '.join(sorted(extra))}", op="material",
-                            hint='{"metal": 1, "roughness": 0.3}')
+            raise TuleError(f"unknown material keys {', '.join(sorted(map(str, extra)))}", op="material",
+                            hint="use metal and roughness with optional coat, emission or grain")
         m = {"metal": float(material.get("metal", material.get("metalness", DEFAULT_MATERIAL["metal"]))),
              "roughness": float(material.get("roughness", DEFAULT_MATERIAL["roughness"]))}
+        for k in ("coat", "emission", "grain"):
+            if k in material:
+                m[k] = material[k]
     else:
         raise TuleError(f"cannot read material {material!r}", op="material",
                         hint=f'a name ({", ".join(MATERIALS)}) or {{"metal": 1, "roughness": 0.3}}')
@@ -88,10 +93,19 @@ def parse_material(material=None, metal=None, roughness=None, base: dict | None 
     if roughness is not None:
         m["roughness"] = float(roughness)
     for k, v in m.items():
-        if not 0 <= v <= 1:
-            raise TuleError(f"{k} {v} is not between 0 and 1", op="material",
-                            hint="metal: 0 a paint or plastic, 1 a bare metal; roughness: 0 a mirror, 1 chalk")
-    return {k: round(v, 4) for k, v in m.items()}, color
+        if k == "grain":
+            if (not isinstance(v, (tuple, list)) or len(v) != 3 or
+                    not all(isinstance(x, (int, float)) and math.isfinite(x) for x in v)
+                    or not (0 < math.hypot(*v) < math.inf)):
+                raise TuleError("grain needs a nonzero direction such as [1, 0, 0]", op="material")
+            length = math.hypot(*v)
+            m[k] = [round(x / length, 7) for x in v]
+            continue
+        limit = 5 if k == "emission" else 1
+        if not isinstance(v, (int, float)) or not 0 <= v <= limit:
+            raise TuleError(f"{k} must be between 0 and {limit}, got {v!r}", op="material")
+        m[k] = round(float(v), 4)
+    return m, color
 
 
 def with_look(old, color=None, material=None, metal=None, roughness=None):
@@ -121,7 +135,7 @@ class Looks:
 
     @property
     def material(self) -> dict | None:
-        """How the part looks: ``{"metal": 0..1, "roughness": 0..1}``, or None (the default matte paint)."""
+        """The part's metal, roughness and any Studio options, or None for matte paint."""
         return material_of(self.color)
 
     def with_material(self, material=None, *, metal=None, roughness=None, color=None):
@@ -129,6 +143,8 @@ class Looks:
         brushed stainless, ``"brushed-steel"``, ``"polished"``, ``"aluminium"``, ``"satin"`` dark
         metal, ``"matte"``, ``"plastic"``, ``"rubber"``, ``"ceramic-tile"`` matte black) and/or
         ``metal=`` (0 paint or plastic, 1 bare metal) and ``roughness=`` (0 mirror, 1 chalk).
+        In Studio a material dict can also set ``coat`` (clearcoat, 0 to 1), ``emission``
+        (self-lit colour, 0 to 5) or ``grain`` (wood direction in the part's local coordinates).
         A part without a color takes the material's (steel's warm grey); its own color stays,
         or give one (``"polished", color="#e0b45c"``: gold)."""
         return self._looking(with_look(self.color, color, material, metal, roughness))

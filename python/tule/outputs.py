@@ -313,17 +313,39 @@ def _placements(folder: str, fname: str, T: np.ndarray):
     return npy
 
 
-def part(name: str, shape: Union[Shape, Mesh], fmt: str | None = None, title: str | None = None) -> str:
+def _studio(value: bool | dict | None) -> dict:
+    """An optional first view. Keep the metadata identical for plain CAD outputs."""
+    if value is None or value is False:
+        return {}
+    if value is True:
+        return {"studio": True}
+    if not isinstance(value, dict) or set(value) - {"azimuth", "elevation", "fov"}:
+        raise TuleError("studio takes True or a dict with azimuth, elevation and optional fov", op="outputs")
+    if ("azimuth" in value) != ("elevation" in value):
+        raise TuleError("set both azimuth and elevation for the Studio camera", op="outputs")
+    for k, v in value.items():
+        if not isinstance(v, (int, float)) or not np.isfinite(v):
+            raise TuleError(f"studio {k} needs a finite angle in degrees", op="outputs")
+    if not -90 <= value.get("elevation", 0) <= 90 or not 12 <= value.get("fov", 30) <= 90:
+        raise TuleError("Studio elevation must be in -90 to 90 degrees and fov in 12 to 90", op="outputs")
+    return {"studio": dict(value)}
+
+
+def part(name: str, shape: Union[Shape, Mesh], fmt: str | None = None, title: str | None = None,
+         *, studio: bool | dict | None = None) -> str:
     """Write one part: ``outputs/<name>/<name>.<fmt>``. Returns the folder.
 
     ``shape`` is a Shape (STEP unless ``fmt`` says otherwise) or a ``Mesh`` (STL, keeping its
     regions, name, color and tags). An implicit is meshed first: ``body.to_mesh(cell=0.4)``.
     Placed copies (``part.placed(...)``) are written as an assembly: the part once, its placements.
+    ``studio=True`` opens the browser viewer in Studio. For a specific angle use
+    ``studio={"azimuth": -130, "elevation": 13, "fov": 27}`` in degrees.
     """
     if isinstance(shape, Instances):
-        return assembly(name, Assembly(shape), fmt=fmt or "step", title=title)
+        return assembly(name, Assembly(shape), fmt=fmt or "step", title=title, studio=studio)
     if isinstance(shape, Assembly):
         raise TuleError(f"{name}: this is an assembly", op="outputs", hint=f'use outputs.assembly("{name}", …)')
+    presentation = _studio(studio)
     _not_empty(shape, name)  # before the folder: an empty part leaves no empty output behind
     folder = _folder(name)
     if isinstance(shape, Mesh):
@@ -331,7 +353,7 @@ def part(name: str, shape: Union[Shape, Mesh], fmt: str | None = None, title: st
     fmt = "glb" if fmt == "gltf" else fmt or "step"  # a binary glTF is written either way
     fname = f"{_slug(name.rsplit('/', 1)[-1])}.{fmt}"  # named after the output, so its path stays put when the label changes
     _write_geometry(os.path.join(folder, fname), shape)
-    meta = {"kind": "part", "file": fname}
+    meta = {"kind": "part", "file": fname, **presentation}
     if title:
         meta["title"] = title
     if shape.name:
@@ -341,11 +363,14 @@ def part(name: str, shape: Union[Shape, Mesh], fmt: str | None = None, title: st
     return folder
 
 
-def assembly(name: str, item: Union[Assembly, list, tuple], fmt: str = "step", title: str | None = None) -> str:
+def assembly(name: str, item: Union[Assembly, list, tuple], fmt: str = "step", title: str | None = None,
+             *, studio: bool | dict | None = None) -> str:
     """Write an assembly: one file per part plus ``output.json`` listing names and colors.
 
     Placed copies (``part.placed(...)``, ``tule.Instances``) are one file and their placements
-    (``"transforms"``): 18,000 tiles are one tile's file, meshed and drawn once."""
+    (``"transforms"``): 18,000 tiles are one tile's file, meshed and drawn once.
+    ``studio`` takes True or the same camera angles as ``outputs.part``."""
+    presentation = _studio(studio)
     asm = item if isinstance(item, Assembly) else Assembly(*item, name=name)
     flat = _flat(asm)
     for path, shp, _, _ in flat:
@@ -372,7 +397,7 @@ def assembly(name: str, item: Union[Assembly, list, tuple], fmt: str = "step", t
         if T is not None:
             entry["transforms"] = _placements(folder, fname, T)
         parts.append(entry)
-    meta: dict[str, Any] = {"kind": "assembly", "parts": parts}
+    meta: dict[str, Any] = {"kind": "assembly", "parts": parts, **presentation}
     if title or asm.name:
         meta["title"] = title or asm.name
     _write_json(folder, meta)
@@ -490,10 +515,12 @@ class Sequence:
 
     WARN_TOTAL = 50 << 20  # new geometry per sequence before the warning (and 1/50 of it per frame)
 
-    def __init__(self, name: str, title: str | None = None, fmt: str | None = None, fps: float | None = None):
+    def __init__(self, name: str, title: str | None = None, fmt: str | None = None, fps: float | None = None,
+                 *, studio: bool | dict | None = None):
         if fps is not None and not 0 < float(fps) <= 60:
             raise TuleError(f"fps is frames per second when played, between 0 and 60, got {fps}", op="sequence")
         self.fps = fps
+        self._presentation = _studio(studio)
         self.name = name
         self.title = title
         self._written = self._added = 0.0
@@ -601,7 +628,7 @@ class Sequence:
         return self._flush()
 
     def _flush(self) -> str:
-        meta: dict[str, Any] = {"kind": "sequence", "frames": self.frames, "status": self.status}
+        meta: dict[str, Any] = {"kind": "sequence", "frames": self.frames, "status": self.status, **self._presentation}
         if self.fps:
             meta["fps"] = float(self.fps)
         if self.title:
@@ -632,8 +659,10 @@ def _brep_hash(shape) -> str:
     return hashlib.sha1(re.sub(rb"(?m)^[01]{7}\r?$", b"", f.getvalue())).hexdigest()
 
 
-def sequence(name: str, title: str | None = None, fmt: str | None = None, fps: float | None = None) -> Sequence:
-    return Sequence(name, title, fmt, fps)
+def sequence(name: str, title: str | None = None, fmt: str | None = None, fps: float | None = None,
+             *, studio: bool | dict | None = None) -> Sequence:
+    """Start a motion study. ``studio`` takes True or camera angles as in ``outputs.part``."""
+    return Sequence(name, title, fmt, fps, studio=studio)
 
 
 sequence.__doc__ = Sequence.__doc__
