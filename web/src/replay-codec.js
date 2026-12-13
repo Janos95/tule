@@ -51,6 +51,7 @@ export async function indexOfReplay(buffer) {
   if (m.camera) check(vector(m.camera.target, 3) && m.camera.width > 0 &&
     [m.camera.azimuth, m.camera.elevation, m.camera.width].every(Number.isFinite));
   check(m.ground == null || Number.isFinite(m.ground));
+  check(m.lighting == null || m.lighting === "neutral" || m.lighting === "soft");
   return m;
 }
 

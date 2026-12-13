@@ -57,6 +57,19 @@ def test_diff_preserves_winding_duplicates_and_split_normals(monkeypatch, tmp_pa
     assert m["cues"] == [[6, "Back", {"temperature": 30}]]
     assert m["chapters"] == [[0, "Begin", {}]]
     assert m["fps"] == 30 and m["peak"] == 2
+    assert "lighting" not in m
+
+
+def test_lighting_changes_only_the_viewer_index(monkeypatch, tmp_path):
+    monkeypatch.setenv("TULE_OUTPUTS", str(tmp_path))
+    for name in ("neutral", "soft"):
+        with outputs.replay(name, lighting=name) as r:
+            r.add((np.eye(3), [[0, 1, 2]]))
+    assert inspect(tmp_path/"soft")[0]["lighting"] == "soft"
+    for packet in (tmp_path/"neutral").glob("*.tgd"):
+        assert (tmp_path/"soft"/packet.name).read_bytes() == packet.read_bytes()
+    with pytest.raises(ValueError, match="lighting"):
+        outputs.replay("invalid", lighting="no-such-light")
 
 
 def test_patches_and_tracks(monkeypatch, tmp_path):

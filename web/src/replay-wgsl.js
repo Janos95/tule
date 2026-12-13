@@ -5,7 +5,7 @@
 export const shared = /* wgsl */ `
 struct View {
   center: vec4f, right: vec4f, up: vec4f, eye: vec4f,
-  screen: vec4f, floor: vec4f, light: vec4f, sample: vec4f,
+  screen: vec4f, floor: vec4f, light: vec4f, sample: vec4f, rig:vec4f,
 }
 struct Pose { x:vec4f, y:vec4f, z:vec4f, nx:vec4f, ny:vec4f, nz:vec4f }
 struct Finish { color:vec4f, surface:vec4f }
@@ -25,7 +25,18 @@ fn plane(p:vec2f) -> vec3f {
   return v.center.xyz + off.x*v.right.xyz - off.y*v.up.xyz;
 }
 fn sky(uv:vec2f) -> vec3f {
+  if(v.sample.w>.5){
+    let t=pow(clamp(1.-uv.y,0.,1.),2.95);
+    return mix(vec3f(.96,.962,.966),vec3f(.868,.875,.881),t);
+  }
   return mix(vec3f(.99,.99,.994),vec3f(.946,.954,.965),smoothstep(-.5,.85,1.-uv.y-.3*uv.x));
+}
+fn floorWeight(h:f32)->vec2f {
+  if(v.sample.w>.5){return vec2f(1.-smoothstep(55.,335.,h),exp(-.038*h));}
+  return vec2f(1.-smoothstep(220.,565.,h),exp(-.044*h));
+}
+fn floorStrength()->vec2f {
+  return select(vec2f(.56,.235),vec2f(.103,.60),v.sample.w>.5);
 }
 fn toward(q:vec3f) -> vec3f {
   return normalize(q-min(0.,dot(q,v.eye.xyz))*1.1*v.eye.xyz);
@@ -119,9 +130,9 @@ fn occluder(pos:vec2f, ray:vec2f, offset:f32) -> f32 {
     q=spin(q);
     let r=sqrt((f32(i)+off)/24.);
     let h=occluder(pos,q*r*.97,fract(off+.414214*f32(i)));
-    sum+=vec2f(1.-smoothstep(220.,565.,h),exp(-h*.044));
+    sum+=floorWeight(h);
   }
-  let c=vec2f(.576,.238)*sum/24.;
+  let c=floorStrength()*vec2f(1.0286,1.0128)*sum/24.;
   textureStore(out,xy,vec4f(c*smoothstep(.01,.22,v.eye.z),0.,1.));
 }
 `;
@@ -163,10 +174,33 @@ fn metal(n:vec3f, mat:u32) -> vec3f {
   let matte=m.color.rgb*lit;
   return mix(matte,reflected,s.y);
 }
-fn shade(n:vec3f, mat:u32, pos:vec4f, uv:vec2f, occ:f32, bounce:vec4f) -> vec3f {
+fn localPoint(xy:vec2f, depth:f32) -> vec3f {
+  let wp=plane(xy)+v.eye.xyz*((.5-depth)*v.eye.w);
+  return view(wp-v.rig.xyz)*v.rig.w;
+}
+// Match the reflected direction on a studio probe. Finite-distance
+// softboxes move relative to the surface as it moves across the set.
+fn probeNormal(h:vec3f,dir:vec3f,p:vec3f)->vec3f {
+  let eye=vec3f(0.,0.,1.);
+  // The calibration sphere spans 0.26 model widths. Approximate the
+  // light cards by a shell 1.85 model widths from the centre.
+  let ray=dir+.54*(p-.13*h);
+  let l=ray*inverseSqrt(max(1.e-12,dot(ray,ray)));
+  let q=l+eye;
+  if(dot(q,q)<.001){return h;}
+  return normalize(q);
+}
+fn primary(n:vec3f,m:u32,p:vec3f)->vec3f {
+  if(v.sample.w<.5){return metal(n,m);}
+  let dir=reflect(vec3f(0.,0.,-1.),n);
+  let h=probeNormal(n,dir,p);
+  let w=materials[m].surface.y*smoothstep(.04,.34,n.z);
+  return metal(normalize(mix(n,h,w)),m);
+}
+fn shade(n:vec3f, mat:u32, pos:vec4f, uv:vec2f, occ:f32, bounce:vec4f, depth:f32) -> vec3f {
   let N=view(n); let m=materials[mat];
-  var base=metal(N,mat);
-  let w=select(.28,.42,m.surface.w>.5);
+  var base=primary(N,mat,localPoint(uv*v.screen.xy,depth));
+  let w=select(select(.28,.42,m.surface.w>.5),.86*m.surface.y,v.sample.w>.5);
   base=base*(1.-w*bounce.w)+w*bounce.xyz;
   if(m.surface.w>.5) {
     let rd=normalize(pos.xy+vec2f(.00001)); let rho=length(pos.xy);
@@ -176,6 +210,18 @@ fn shade(n:vec3f, mat:u32, pos:vec4f, uv:vec2f, occ:f32, bounce:vec4f) -> vec3f 
     base*=.973+.038*max(0.,dot(n,normalize(vec3f(-3,-3,5))));
     let u=mix(-pos.z,rho,pos.w);
     base+=vec3f((noise(vec2f(floor(u*5.43),13.))-.5)*.009*smoothstep(0.,6.,1./v.screen.z));
+  }
+  if(v.sample.w>.5){
+    // The broad setup receives light from the entire visible hemisphere.
+    // Deep holes should lose the environment as the opening closes.
+    let visible=1.-clamp(occ,0.,1.);
+    let fill=mix(visible,pow(visible,.74),m.surface.y)*.94+.06;
+    let gain=vec3f(1.114,1.137,1.158)+vec3f(.083*n.z);
+    base=base*fill*gain;
+    // Soft shoulder on the brightest card reflections.
+    let peak=max(.0,max(base.r,max(base.g,base.b))-.78);
+    base*=(.78+peak/(1.+3.75*peak))/(.78+peak);
+    return clamp(base,vec3f(0.),vec3f(1.));
   }
   base*=1.-.46*clamp(occ,0.,.98)*(1.+.24*smoothstep(.32,.82,occ));
   base*=.944+.075*(1.25-uv.y);
@@ -224,7 +270,11 @@ fn trace(p:vec2f,z:f32,d:vec3f) -> vec4f {
       let cosI=dot(hn,-d);
       if(hit.w>0. && cosI>0.) {
         let m=u32(hit.w-.5);
-        let c=metal(normalize(hn+vec3f(0.,0.,max(0.,cosI-hn.z))),m);
+        var qn=normalize(hn+vec3f(0.,0.,max(0.,cosI-hn.z)));
+        if(v.sample.w>.5){
+          qn=probeNormal(qn,reflect(d,hn),localPoint(p,z)+d*hi*v.rig.w);
+        }
+        let c=metal(qn,m);
         let weight=.9*smoothstep(.01,.4,cosI)*(1.-smoothstep(56.,160.,t/span));
         return weight*vec4f(c*.88,1.);
       }
@@ -257,7 +307,7 @@ fn ambient(pix:vec2i,z:f32,n:vec3f,angle:f32,shift:f32) -> f32 {
       let h=dz-.08/nz;
       let len2=sep*sep+h*h;
       let s=h*inverseSqrt(len2+.0000001);
-      let w=1./(1.+.0012*len2);
+      let w=1./(1.+select(.0012,.000121,v.sample.w>.5)*len2);
       // Span is measured from the surface tangent, with range falloff.
       let f=(s-tangent)*sqrt(w);
       if(f>(sine-tangent)*sqrt(dist)){
@@ -290,7 +340,7 @@ fn ambient(pix:vec2i,z:f32,n:vec3f,angle:f32,shift:f32) -> f32 {
   var c=vec3f(0.);
   if(s.y>0. && dot(n,d)>0.){
     let bounced=trace(xy,z,d);
-    c=(bounced.rgb-bounced.w*metal(n,m))*smoothstep(-.01,.22,dot(d,n))*s.y;
+    c=(bounced.rgb-bounced.w*primary(n,m,localPoint(xy,z)))*smoothstep(-.01,.22,dot(d,n))*s.y;
   }
   textureStore(indirectLight,pix,vec4f(c,occ));
 }
@@ -334,7 +384,7 @@ fn ambient(pix:vec2i,z:f32,n:vec3f,angle:f32,shift:f32) -> f32 {
   // Screen-space rays miss occluders behind visible surfaces. Apply a
   // small ambient correction to the unoccluded fraction on metals.
   let missing=.04*(1.-sum.w)*materials[m].surface.y;
-  let c=shade(norm,m,local,uv,sum.w+missing,vec4f(sum.xyz,0.));
+  let c=shade(norm,m,local,uv,sum.w+missing,vec4f(sum.xyz,0.),z);
   textureStore(out,pix,vec4f(c,1.));
 }
 `;
@@ -449,7 +499,7 @@ fn hemi(n:vec3f,angle:f32,x:f32)->vec3f {
   return n*sqrt(1.-x)+sqrt(x)*(cos(angle)*a+sin(angle)*b);
 }
 fn bounce(src:vec3f,d:vec3f,base:vec3f)->vec3f {
-  let far=160.*v.center.w;
+  let far=select(160.,225.,v.sample.w>.5)*v.center.w;
   let hit=nearest(src,d,far);
   if(hit.t>=far){return vec3f(0.);}
   let tri=faces[hit.face];
@@ -458,9 +508,14 @@ fn bounce(src:vec3f,d:vec3f,base:vec3f)->vec3f {
   let cosI=dot(n,-d);
   if(cosI<=0.){return vec3f(0.);}
   let q=normalize(n+v.eye.xyz*max(0.,cosI-dot(v.eye.xyz,n)));
-  let c=metal(view(q),tri.w);
+  var hn=view(q);
+  if(v.sample.w>.5){
+    hn=probeNormal(hn,view(reflect(d,n)),view(src+hit.t*d-v.rig.xyz)*v.rig.w);
+  }
+  let c=metal(hn,tri.w);
   let w=(1.-smoothstep(.35,1.,hit.t/far))*smoothstep(.01,.35,cosI);
-  return w*(c*select(.85,.90,materials[tri.w].surface.w>.5)-base);
+  let attenuation=select(select(.85,.9,materials[tri.w].surface.w>.5),.87,v.sample.w>.5);
+  return w*(c*attenuation-base);
 }
 @compute @workgroup_size(8,8) fn sampleRays(@builtin(global_invocation_id) id:vec3u){
   let pix=vec2i(id.xy);
@@ -476,15 +531,17 @@ fn bounce(src:vec3f,d:vec3f,base:vec3f)->vec3f {
   let a=6.283185*fract(noise(xy)+v.sample.x*.618034);
   let phase=fract(noise(xy.yx+vec2f(321.,97.))+v.sample.x*.414214);
   let r=hemi(n,a,phase);
-  let h=nearest(src,r,v.center.w*105.).t/v.center.w;
-  let occ=select(smoothstep(-.03,.22,dot(r,n))/(1.+h*h*.0012),0.,h>=104.999);
+  let radius=select(105.,360.,v.sample.w>.5);
+  let falloff=select(.0012,.000082,v.sample.w>.5);
+  let h=nearest(src,r,v.center.w*radius).t/v.center.w;
+  let occ=select(smoothstep(-.03,.22,dot(r,n))/(1.+h*h*falloff),0.,h>=radius-.001);
   let rr=reflect(-v.eye.xyz,n);
   let s=materials[mat].surface;
   let spread=clamp(s.z*s.z*.48,.0002,.5);
   let d=hemi(rr,a+3.,spread*fract(phase*2.+.36));
   var c=vec3f(0.);
   if(s.y>0. && dot(n,d)>0.) {
-    c=bounce(src,d,metal(view(n),mat))*smoothstep(-.01,.22,dot(d,n))*s.y;
+    c=bounce(src,d,primary(view(n),mat,view(p-v.rig.xyz)*v.rig.w))*smoothstep(-.01,.22,dot(d,n))*s.y;
   }
   textureStore(out,pix,vec4f(c,occ));
 }
@@ -504,7 +561,7 @@ fn bounce(src:vec3f,d:vec3f,base:vec3f)->vec3f {
     let q=vec2f(cos(a),sin(a))*sqrt(fract(phase+j*.414214));
     let d=normalize(vec3f(.97*q+v.light.xy,1.));
     let h=nearest(w,d,660.*v.center.w).t/v.center.w;
-    sum+=vec2f(1.-smoothstep(220.,565.,h),exp(-.044*h));
+    sum+=floorWeight(h);
   }
   textureStore(out,xy,vec4f(.5*sum*smoothstep(.01,.22,v.eye.z),0.,1.));
 }
@@ -542,7 +599,7 @@ export const resolve = shared + /* wgsl */ `
       wt+=w;
       sum+=textureLoad(floorLight,p,0).xy*w;
     }}
-    c=sky(xy/v.screen.xy)*(1.-dot(vec2f(.56,.235),sum/wt));
+    c=sky(xy/v.screen.xy)*(1.-dot(floorStrength(),sum/wt));
   }
   if(hit.w>.5 && v.sample.y>.5){
     let n=normalize(hit.xyz);
@@ -564,7 +621,7 @@ export const resolve = shared + /* wgsl */ `
       sum+=textureLoad(indirectLight,q,0)*w;total+=w;
     }
     sum/=total;
-    c=shade(n,u32(hit.w-.5),textureLoad(coords,pix,0),xy/v.screen.xy,sum.w,vec4f(sum.xyz,0.));
+    c=shade(n,u32(hit.w-.5),textureLoad(coords,pix,0),xy/v.screen.xy,sum.w,vec4f(sum.xyz,0.),z);
   }
   let old=textureLoad(previous,pix,0).rgb;
   let next=mix(old,c,1./(v.sample.x+1.));

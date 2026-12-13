@@ -43,7 +43,7 @@ void main() {
 
 export class ReplayGL {
   static async create(canvas,meta) {
-    const bitmap=await studioAtlas();
+    const bitmap=await studioAtlas(meta);
     try { return new ReplayGL(canvas,meta,bitmap); }
     catch(e){bitmap.close();throw e;}
   }

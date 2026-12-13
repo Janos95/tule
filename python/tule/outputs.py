@@ -677,13 +677,14 @@ sequence.__doc__ = Sequence.__doc__
 # ---------------------------------------------------------------- replay
 
 def replay(name: str, *, title: str | None = None, fps: float = 60, window: int = 240,
-           camera: dict | None = None, ground: float | None = None):
+           camera: dict | None = None, ground: float | None = None, lighting: str = "neutral"):
     """Record a seekable changing mesh with `with outputs.replay(name) as r: r.add(mesh)`.
 
-    See `tule docs replay` for tiled edits, rigid bodies, chapters and remote archives.
+    Studio lighting can be "neutral" or "soft". See `tule docs replay` for tiled edits,
+    rigid bodies, chapters and remote archives.
     """
     from .replay import Replay
-    return Replay(name, title=title, fps=fps, window=window, camera=camera, ground=ground)
+    return Replay(name, title=title, fps=fps, window=window, camera=camera, ground=ground, lighting=lighting)
 
 
 # ---------------------------------------------------------------- overlay

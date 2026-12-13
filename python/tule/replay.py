@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from . import genau, outputs
-from ._geometry_stream import MAX_PACKET, Pack, _write
+from ._geometry_stream import LIGHTING, MAX_PACKET, Pack, _write
 from ._replay_frame import Frame, FramePart, read_frame  # noqa: F401
 
 _IDENTITY = np.eye(4, dtype="<f4")[:3]
@@ -132,11 +132,14 @@ def attach(name, descriptor, *, title=None):
 class Replay:
     """Record frames in a with block. Store only live faces, spool expired ones."""
 
-    def __init__(self, name, *, fps=60, window=240, title=None, camera=None, ground=None):
+    def __init__(self, name, *, fps=60, window=240, title=None, camera=None, ground=None, lighting="neutral"):
         if not isinstance(window, int) or not 1 <= window <= 4096 or not 0 < fps <= 240:
             raise ValueError("use 1 to 4096 frames per window, and fps between 0 and 240")
+        if lighting not in LIGHTING:
+            raise ValueError("lighting must be neutral or soft")
         self.fps, self.window, self.title = fps, window, title
         self.camera, self.ground = camera, ground
+        self.lighting = lighting
         self.folder = outputs._folder(name)
         self.frames = 0
         self._temp = tempfile.TemporaryDirectory(prefix="tule-live-")
@@ -261,7 +264,7 @@ class Replay:
                     pack.track(body, t)
             for frame, label, chapter, values in self._marks:
                 pack.cue(frame, label, chapter=chapter, **values)
-            meta = pack.finish(camera=self.camera, ground=self.ground)
+            meta = pack.finish(camera=self.camera, ground=self.ground, lighting=self.lighting)
             return _publish(self.folder, meta, self.title)
         finally:
             pack.close()

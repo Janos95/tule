@@ -106,7 +106,8 @@ test("bad vertices, packet boundaries, motion and index references never reach t
     materials:[{name:"mat",color:"#111111",metal:.5,roughness:.1}],sizes:[82],motion:[-1],blocks:[[0]],chapters:[],cues:[]};
   const encode=o=>compressed(new TextEncoder().encode(JSON.stringify({...m,...o})));
   assert.deepEqual(await indexOfReplay(encode({})),m);
-  for(const changes of [{blocks:[[0,0]]},{blocks:[[1]]},{motion:[8]},{fps:0},{window:1},{cues:[[30,"end"]]}])
+  assert.equal((await indexOfReplay(encode({lighting:"soft"}))).lighting,"soft");
+  for(const changes of [{lighting:"missing"},{blocks:[[0,0]]},{blocks:[[1]]},{motion:[8]},{fps:0},{window:1},{cues:[[30,"end"]]}])
     await assert.rejects(()=>indexOfReplay(encode(changes)));
 });
 

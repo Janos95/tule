@@ -18,8 +18,8 @@ export function finishTable(meta) {
   return t;
 }
 
-export async function studioAtlas() {
-  const url = new URL("./studio-metals.png", import.meta.url);
+export async function studioAtlas(meta) {
+  const url = new URL(meta.lighting==="soft" ? "./studio-soft.png" : "./studio-metals.png", import.meta.url);
   const r = await fetch(url);
   if (!r.ok) throw new Error("Studio lighting could not be loaded");
   return createImageBitmap(await r.blob(), { colorSpaceConversion: "none" });
@@ -68,7 +68,7 @@ export class StudioGPU {
     this.cache = new Map();
     this.textures = [];
     this.matrices = new Float32Array(meta.bodies.length * 24);
-    this.values = new Float32Array(32);
+    this.values = new Float32Array(36);
     const b = meta.bounds;
     this.scale = Math.max(.0001, b[3]-b[0], b[4]-b[1], b[5]-b[2]);
     this.aspect = 1;
@@ -88,7 +88,7 @@ export class StudioGPU {
   async init() {
     const d = this.device;
     const modules = await Promise.all([moduleOf(d, geometry, "Studio surface"), moduleOf(d, ground, "Studio floor"),
-      moduleOf(d, moving, "Studio light"), moduleOf(d, present, "Studio output"), studioAtlas(),
+      moduleOf(d, moving, "Studio light"), moduleOf(d, present, "Studio output"), studioAtlas(this.meta),
       moduleOf(d,indirect,"Studio secondary rays"),moduleOf(d,resolve,"Studio accumulate"),moduleOf(d,blur,"Studio shadows")]);
     const [geo, floor, light, screen, image, rays, post, filter] = modules;
     const format = navigator.gpu.getPreferredCanvasFormat();
@@ -112,7 +112,7 @@ export class StudioGPU {
     this.sampler = d.createSampler({minFilter:"linear",magFilter:"linear"});
     const finishes = finishTable(this.meta);
     this.materials = this.buffer(finishes.byteLength, GPUBufferUsage.STORAGE, finishes);
-    this.uniform = this.buffer(128, GPUBufferUsage.UNIFORM);
+    this.uniform = this.buffer(this.values.byteLength, GPUBufferUsage.UNIFORM);
     this.poses = this.buffer(this.matrices.byteLength, GPUBufferUsage.STORAGE);
     this.atlas = d.createTexture({ size:[image.width,image.height], format:"rgba8unorm",
       usage:GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -227,7 +227,8 @@ export class StudioGPU {
     u.set([...target,extent/350, ...right,2/width, ...up,2*aspect/width, ...eye,extent*12,
       this.width,this.height,width/this.width,+(this.meta.ground!=null),
       (b[0]+b[3])*.5,(b[1]+b[4])*.5,this.meta.ground??b[2],1/(extent*1.28),
-      -.24,-.13,0,0, 0,0,+!this.studio,0]);
+      -.24,-.13,0,0, 0,0,+!this.studio,+(this.meta.lighting==="soft"),
+      (b[0]+b[3])*.5,(b[1]+b[4])*.5,(b[2]+b[5])*.5,1/extent]);
     const m=new THREE.Matrix4(), n=new THREE.Matrix3();
     for (let i=0;i<poses.length;i++) {
       const p=poses[i];

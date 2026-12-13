@@ -28,7 +28,8 @@ async function finish() {
   // the palette's variables first, then the viewer's rules that use them
   const css = await Promise.all(["palette.css", "style.css"].map((f) => fs.readFile(path.join(web, "src", f), "utf8")));
   await fs.writeFile(path.join(out, "style.css"), css.join("\n"));
-  await fs.copyFile(path.join(web, "src", "studio-metals.png"), path.join(out, "studio-metals.png"));
+  const lighting = ["studio-metals.png", "studio-soft.png"];
+  for (const file of lighting) await fs.copyFile(path.join(web, "src", file), path.join(out, file));
   // a view-only link meshes models in the visitor's browser: a worker and OpenCascade as WebAssembly (loaded only there)
   const worker = await fs.readFile(path.join(web, "src", "stepmesh.js"), "utf8");
   await fs.writeFile(path.join(out, "stepmesh.js"), worker.replaceAll("__OCCT__", `/${OCCT}/`));
@@ -39,7 +40,7 @@ async function finish() {
   let v = "assets-dev";
   if (!dev) {
     const h = crypto.createHash("sha256");
-    for (const f of ["app.js", "studio-worker.js", "replay-worker.js", "studio-metals.png", "style.css"])
+    for (const f of ["app.js", "studio-worker.js", "replay-worker.js", ...lighting, "style.css"])
       h.update(await fs.readFile(path.join(out, f)));
     v = `assets-${h.digest("hex").slice(0, 10)}`;
     await fs.rename(out, path.join(dist, v));

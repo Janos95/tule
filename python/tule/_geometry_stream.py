@@ -23,6 +23,7 @@ MAX_PACKET = 12 << 20
 MAX_FACES = 140_000
 MAX_INDEX = 20 << 20
 FINISHES = ("Aluminium", "Fixture", "Ground steel", "Titanium nitride", "Black oxide", "Hardened steel")
+LIGHTING = ("neutral", "soft")
 VERTEX = np.dtype([("p", "<f4", (3,)), ("n", "<i2", (3,)), ("m", "<u2")])
 FACE = np.dtype([("time", "<u4", (2,)), ("v", VERTEX, (3,))])
 
@@ -256,10 +257,12 @@ class Pack:
             raise ValueError("no visible geometry in the recording")
         return [*low, *high]
 
-    def finish(self, *, camera=None, ground=None, bounds=None):
+    def finish(self, *, camera=None, ground=None, bounds=None, lighting="neutral"):
         """Finish the packet set and atomically publish the index last."""
         if self._done:
             raise ValueError("recording already closed")
+        if lighting not in LIGHTING:
+            raise ValueError("lighting must be neutral or soft")
         for key in self._queues:
             self._flush(key, final=True)
         self._motion()
@@ -282,6 +285,8 @@ class Pack:
                     blocks=self._blocks, motion=self._poses, sizes=self._data,
                     chapters=sorted(self._marks, key=lambda v:v[0]), cues=sorted(self._cues, key=lambda v:v[0]),
                     peak=int(counts.max()), camera=camera, ground=None if ground is None else float(ground))
+        if lighting != "neutral":
+            meta["lighting"] = lighting
         data = json.dumps(meta, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
         packed = gzip.compress(data, compresslevel=6, mtime=0)
         if len(data) > MAX_INDEX or len(packed) > MAX_PACKET:
