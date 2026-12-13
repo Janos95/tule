@@ -833,6 +833,7 @@ function copiesOf(o, entry) {
  * shown files (loaded: their meshes) moved by each frame's placements. */
 function studyBox(o, files, loaded) {
   const boxes = new Map();
+  const moving = new Map();
   files.forEach((f, i) => {
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (const m of loaded[i])
@@ -848,16 +849,24 @@ function studyBox(o, files, loaded) {
       const b = boxes.get(p.file);
       if (!b) continue;
       const t = p.transform == null ? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0] : placement(p.transform, p.file);
+      // Retain the moving regions for Studio framing. Fixed parts can use
+      // their actual silhouettes instead of all that empty space above them.
+      if (!moving.has(p.file)) moving.set(p.file, { start: t, min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
+      const region = moving.get(p.file);
+      region.varies ||= t.some((v, i) => i < 12 && v !== region.start[i]);
       for (let k = 0; k < 8; k++) {
         const c = [b[k & 1 ? 1 : 0][0], b[k & 2 ? 1 : 0][1], b[k & 4 ? 1 : 0][2]];
         for (let r = 0; r < 3; r++) {
           const v = t[4 * r] * c[0] + t[4 * r + 1] * c[1] + t[4 * r + 2] * c[2] + t[4 * r + 3];
           lo[r] = Math.min(lo[r], v);
           hi[r] = Math.max(hi[r], v);
+          region.min[r] = Math.min(region.min[r], v);
+          region.max[r] = Math.max(region.max[r], v);
         }
       }
     }
-  return lo[0] <= hi[0] ? { min: lo, max: hi } : null;
+  const sweep = [...moving.values()].filter((v) => v.varies).map((v) => [v.min, v.max]);
+  return lo[0] <= hi[0] ? { min: lo, max: hi, sweep } : null;
 }
 
 /** Shows an output (or input) by id; resolves once it is drawn. ``at``: {frame, view} to show (an
@@ -892,6 +901,8 @@ function selectView(id) {
 function remember() {
   const u = new URL(location.href);
   u.searchParams.set("o", state.wanted);
+  if (studioChoices.has(state.wanted)) u.searchParams.set("studio", studioChoices.get(state.wanted) ? "1" : "0");
+  else u.searchParams.delete("studio");
   if (state.view) u.searchParams.set("f", state.view);
   else u.searchParams.delete("f");
   if (state.frame > 0) u.searchParams.set("frame", String(state.frame + 1));
@@ -923,6 +934,8 @@ function open(value) {
 }
 
 function clearStage() {
+  showStudio(null);
+  if (viewer) viewer.loading = false;
   $("caption").hidden = true;
   overlay?.apply(null);
   $("strip").hidden = true;
@@ -971,6 +984,7 @@ async function showPage(o, v) {
   if (key === pageKey) return;
   offerDownload(v?.f ? [v.f, ...extras(o).filter((f) => f !== v.f)] : extras(o));
   pageKey = key;
+  state.drawn = null;
   setStatus(""); // a 3D view's "Loading…" or error is not this page's
   const run = (pageRun = {});
   pageCleanup?.();
@@ -1006,6 +1020,7 @@ async function showPage(o, v) {
     pageCleanup = cleanup;
   }
   page.replaceChildren(body);
+  state.drawn = "page";
 }
 
 async function show() {
@@ -1022,6 +1037,7 @@ async function show() {
   if (state.shown === "page") state.shown = null;
   closePage();
   const kind = kindOf(o);
+  showStudio(["part", "assembly", "sequence"].includes(kind) ? o : null);
   if (kind === "sequence" && o.frameError) {
     clearStage();
     state.shown = null;
@@ -1080,6 +1096,7 @@ async function show() {
   }
   const first = !state.shown || !state.shown.startsWith(o.id + "|");
   state.shown = key;
+  if (viewer) viewer.loading = true;
   if (first) annotate?.reset();
   setStatus(meshes.size === 0 || !shownFiles.every((f) => meshes.has(f.hash)) ? "Loading…" : "");
   try {
@@ -1123,8 +1140,10 @@ async function show() {
     if (state.shown !== key) return;
     const all = loaded.flatMap((ps, i) => ps.map((m) => named(m, shownFiles[i], i)));
     const style = parts ? parts.frame(all) : undefined;
-    viewer?.setMeshes(all, first && !drawn ? "fresh" : "auto", style, placed ? studyBox(o, shownFiles, loaded) : null);
-    if (wantCam && viewer) {
+    const fit = first && !drawn ? "fresh" : viewer?.studioOn && first && !viewer.moved ? true : "auto";
+    if (viewer) viewer.loading = false;
+    viewer?.setMeshes(all, fit, style, placed ? studyBox(o, shownFiles, loaded) : null);
+    if (wantCam && viewer?.bounds) {
       viewer.setOrbit(wantCam);
       wantCam = null;
     }
@@ -1138,12 +1157,11 @@ async function show() {
     state.drawn = key; // drawn completely (a motion study's next frame may only move it)
     state.record = { name: o.name, kind, title: o.meta?.title ?? null, files: shownFiles.map((f) => f.path), frame };
     offerFiles();
-    const grid = viewer?.gridStep ? ` · grid ${+viewer.gridStep.toPrecision(3)} mm` : "";
-    const n = all.reduce((s, m) => s + (m.instances ? m.instances.length / 16 : 1), 0); // a placed copy counts as a part
-    $("counts").textContent = `${n.toLocaleString("en-US")} part${n === 1 ? "" : "s"}${grid}`;
+    showCounts();
     setStatus(failed.length ? `Could not show ${failed.length} of ${shownFiles.length} files: ${failed[0]}` : "");
   } catch (e) {
     if (state.shown === key) {
+      if (viewer) viewer.loading = false;
       state.shown = null;
       if (first) clearStage(); // not the output shown before, as if it were this one
       setStatus(`Cannot show ${o.name}: ${e.message}`);
@@ -1158,6 +1176,7 @@ async function show() {
 // screen refresh, and the counter and plot step through the real frames. Paused, it shows only real frames.
 let playing = null;
 function play(on) {
+  if (viewer) viewer.playing = !!on;
   if (playing) {
     clearInterval(playing.timer);
     cancelAnimationFrame(playing.raf);
@@ -1246,6 +1265,54 @@ $("scrub").addEventListener("input", (e) => {
 
 $("fit").addEventListener("click", () => viewer?.fit());
 
+// A file can suggest Studio in output.json. An explicit choice or a copied
+// view overrides that suggestion for this output only.
+const studioToggle = $("studio-toggle");
+const studioChoices = new Map();
+let linkStudio = new URLSearchParams(location.search).get("studio");
+let studioOutput = null;
+let studioReady = Promise.resolve();
+
+function showCounts() {
+  const n = state.meshes.reduce((s, m) => s + (m.instances ? m.instances.length / 16 : 1), 0);
+  const grid = (!viewer?.studioOn || viewer.section) && viewer?.gridStep ? ` · grid ${+viewer.gridStep.toPrecision(3)} mm` : "";
+  $("counts").textContent = `${n.toLocaleString("en-US")} part${n === 1 ? "" : "s"}${grid}`;
+}
+function studioButton() {
+  if (!viewer || !studioOutput) return;
+  const paused = !!viewer.section;
+  studioToggle.disabled = paused;
+  studioToggle.title = paused ? "Turn off the section to use Studio" : viewer.studioOn ? "Return to the CAD view" : "Studio lighting and reflections";
+  studioToggle.classList.toggle("on", viewer.studioOn && !paused);
+  studioToggle.setAttribute("aria-pressed", String(viewer.studioOn && !paused));
+}
+function showStudio(o) {
+  if (!viewer) return;
+  studioToggle.hidden = !o;
+  const linked = o && [state.wanted, `work/${state.wanted}`, `inputs/${state.wanted}`].includes(o.id);
+  if (linked && (linkStudio === "0" || linkStudio === "1")) {
+    studioChoices.set(o.id, linkStudio === "1");
+    linkStudio = null;
+  }
+  const look = o?.meta?.studio;
+  const suggested = look === true || (!!look && typeof look === "object" && !Array.isArray(look));
+  const on = !!o && (studioChoices.get(o.id) ?? suggested);
+  if (studioOutput === o && viewer.studioOn === on) return;
+  studioOutput = o;
+  studioReady = viewer.setStudio(on, look).then(studioButton);
+  studioButton();
+}
+function chooseStudio(on) {
+  if (!studioOutput) return;
+  studioChoices.set(studioOutput.id, !!on);
+  showStudio(studioOutput);
+  showCounts();
+  const u = new URL(location.href);
+  u.searchParams.set("studio", on ? "1" : "0");
+  history.replaceState(null, "", u);
+}
+studioToggle.addEventListener("click", () => chooseStudio(!viewer.studioOn));
+
 // ------------------------------------------------------------ the camera as numbers (tule screenshot's)
 
 /** "az,el,distance,tx,ty,tz[,fov]" -> {azimuth, elevation, distance, target, fov}, or null. */
@@ -1260,6 +1327,8 @@ const camParam = (c) => [c.azimuth, c.elevation, c.distance, ...c.target, c.fov]
 /** A link to this output from this camera, with the hidden parts. */
 function viewLink() {
   const u = new URL(location.href);
+  if (studioOutput && (viewer.studioOn || studioChoices.has(studioOutput.id))) u.searchParams.set("studio", viewer.studioOn ? "1" : "0");
+  if (studioOutput && kindOf(studioOutput) === "sequence") u.searchParams.set("frame", String(state.frame + 1));
   u.searchParams.set("cam", camParam(viewer.orbit()));
   const hidden = parts?.hidden() ?? [];
   if (hidden.length) u.searchParams.set("hide", hidden.join(","));
@@ -1299,6 +1368,8 @@ const secSlider = $("section-offset");
 function showSection() {
   const s = viewer?.section;
   $("section-toggle").classList.toggle("on", !!s);
+  studioButton();
+  if (state.meshes.length) showCounts();
   if (!s) return;
   for (const b of secPanel.querySelectorAll("[data-axis]")) b.setAttribute("aria-pressed", String(b.dataset.axis === s.axis));
   $("section-flip").setAttribute("aria-pressed", String(s.flip));
@@ -1373,6 +1444,14 @@ viewer?.controls.addEventListener("start", () => {
 //   tule.capture({width: 1600, height: 1200, ...camera}) a PNG data URL, exactly that size, as tule screenshot frames it
 //                                                        (no floor grid unless grid: true; the view is left as it was)
 window.tule = {
+  studio(on) {
+    if (on !== undefined) chooseStudio(on);
+    return viewer?.studioState() ?? null;
+  },
+  async captureStudio() {
+    await studioReady;
+    return (await viewer?.studioImage())?.toDataURL("image/png") ?? null;
+  },
   getCamera: () => (viewer ? { ...viewer.orbit(), cam: camParam(viewer.orbit()) } : null),
   setCamera(c) {
     const cam = typeof c === "string" ? parseCam(c) : c;
@@ -1391,7 +1470,11 @@ window.tule = {
   viewLink: () => (viewer ? viewLink() : null),
   ready: () =>
     new Promise((resolve) => {
-      const check = () => (state.shown && state.drawn === state.shown && !wantCam ? resolve(true) : setTimeout(check, 100));
+      const check = () => {
+        const ready = state.shown === "page" || (!wantCam && state.meshes.length);
+        if (ready && state.shown && state.drawn === state.shown) resolve(true);
+        else setTimeout(check, 100);
+      };
       check();
     }),
   capture({ width = 1200, height = 900, grid = false, background, ...camera } = {}) {
@@ -1484,9 +1567,23 @@ async function download(f) {
 $("download").addEventListener("click", (e) => {
   e.stopPropagation();
   shareMenu(false);
-  if (downloads.length === 1) return download(downloads[0]);
+  const picture = viewer?.inStudio();
+  if (!picture && downloads.length === 1) return download(downloads[0]);
   const menu = $("download-menu");
   menu.textContent = "";
+  if (picture) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.innerHTML = "<span>Studio image</span><small>PNG</small>";
+    b.addEventListener("click", async () => {
+      closeDownload();
+      const name = studioOutput.name.split("/").pop();
+      const canvas = await viewer.studioImage();
+      canvas?.toBlob((blob) => blob && save(blob, name + ".png"));
+    });
+    menu.append(b);
+  }
   for (const f of downloads) {
     const b = document.createElement("button");
     b.type = "button";

@@ -4,7 +4,8 @@
   "description": "Tule's viewer: renders a project's /workspace/outputs (three.js); adapted from genau's web/src",
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "node --test test/*.mjs"
   },
   "dependencies": {
     "markdown-it": "15.0.3",

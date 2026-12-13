@@ -155,6 +155,8 @@ export class Viewer {
     this.layers = new Map(); // layer -> [{part: index | null (all), faces: [ids], color, hatch}]
     this.dim = false;
     this.wire = true;
+    this.revision = 0;
+    this.studioOn = false;
     this.fitted = null;
     this.moved = false; // the user moved the camera since the last fit: a resize then keeps their view
     this.insets = { left: 0, top: 0, right: 0, bottom: 0 }; // CSS px covered by panels: the part is framed in the rest
@@ -165,6 +167,10 @@ export class Viewer {
     this.sectionPlane = new THREE.Plane();
 
     new ResizeObserver(() => this.resize()).observe(el);
+    r.domElement.addEventListener("webglcontextrestored", () => {
+      if (this.presentation) this.presentation.version = -1;
+      this.dirty = true;
+    });
     this.resize();
     r.domElement.addEventListener("dblclick", () => this.controls.enabled && this.fit());
     // While the camera moves, a model too heavy for the screen's full resolution (missed frames: a stutter) is
@@ -198,11 +204,65 @@ export class Viewer {
       if (moved || this.dirty) {
         this.dirty = false;
         this.clip();
-        r.render(this.scene, cam);
+        this.draw();
         for (const f of this.listeners) f();
-      }
+      } else if (this.drawingStudio && !this.playing && !this.loading) this.presentation.refine(t);
     };
     requestAnimationFrame(loop);
+  }
+
+  // Studio is optional. A section, a stress result or a highlighted part
+  // always gets the original engineering rendering and its face colours.
+  async setStudio(on, options = {}) {
+    this.studioOptions = options ?? {};
+    if (this.studioOn === !!on) return;
+    this.studioOn = !!on;
+    this.dirty = true;
+    if (!on) {
+      this.drawingStudio = false;
+      this.presentation?.dispose();
+      this.presentation = null;
+      return;
+    }
+    if (this.presentation) return;
+    try {
+      const { Studio } = await import("./studio.js");
+      if (this.studioOn && !this.presentation) this.presentation = new Studio(this);
+      this.dirty = true;
+    } catch (e) {
+      this.studioOn = false;
+      console.warn("Unable to open Studio", e);
+    }
+  }
+
+  inStudio() {
+    return this.studioOn && this.presentation && this.bounds && !this.section &&
+      !this.style.lit && !this.dim && !this.layers.size && !this.arrows.children.length &&
+      !this.group.children.some(p => p.userData.surface || p.userData.field || p.userData.motion);
+  }
+
+  draw() {
+    this.drawingStudio = !!this.inStudio();
+    if (this.drawingStudio) this.presentation.render();
+    else this.renderer.render(this.scene, this.camera);
+  }
+
+  studioState() {
+    const active = !!this.inStudio();
+    const samples = active && !this.dirty ? this.presentation.samples : 0;
+    return { enabled: this.studioOn, active, samples, settled: active && !this.dirty && this.presentation.settled() };
+  }
+
+  // The actual view, including its accumulated lighting. Give a stationary
+  // image time to converge, but never hold up a moving or unsupported view.
+  async studioImage() {
+    const studio = this.presentation;
+    const until = performance.now() + 8000;
+    while (studio && studio === this.presentation && this.inStudio()) {
+      if (this.playing || this.studioState().settled || performance.now() >= until) return this.capture();
+      await new Promise(requestAnimationFrame);
+    }
+    return null;
   }
 
   resize() {
@@ -213,7 +273,7 @@ export class Viewer {
     this.offset();
     // a new shape of the view (a resized window, a rotated phone): frame the part again, unless the user has moved it
     if (this.bounds && this.fitted && !this.moved) this.fit();
-    this.renderer.render(this.scene, this.camera);
+    this.draw();
     this.dirty = true;
   }
 
@@ -301,11 +361,19 @@ export class Viewer {
   /** fit: true (frame it, same direction), "auto" (only when it moved far), "fresh" (a new
    * 3/4 view picked for it: another output) or false. */
   setMeshes(meshes, fit = false, style = this.style, extent = null) {
+    this.revision++;
     if (fit === "fresh") {
+      const fov = this.studioOn && this.studioOptions?.fov;
+      if (this.studioOn || this.studioFov) {
+        this.camera.fov = Number.isFinite(fov) ? THREE.MathUtils.clamp(fov, 12, 90) : 30;
+        this.camera.updateProjectionMatrix();
+        this.studioFov = this.studioOn;
+      }
       this.fitted = null;
       fit = true;
     }
     this.extent = extent ? new THREE.Box3(new THREE.Vector3(...extent.min), new THREE.Vector3(...extent.max)) : null;
+    this.sweep = extent?.sweep;
     // a part whose mesh is the same data (a motion study's next frame, an output redrawn) is kept as it is:
     // its geometry stays on the GPU. One showing a field or moved by one is made anew.
     const spare = new Map(); // positions array -> [part]
@@ -419,6 +487,7 @@ export class Viewer {
    * placements(mesh) gives the part's placement in two frames ([a, b], 16 numbers row-major, or null
    * for none) and t in [0, 1] blends them: positions straight, rotations along the shortest turn. */
   movePlacements(placements, t) {
+    this.revision++;
     this.blend = placements ? { placements, t } : null; // kept while playing: parts drawn anew move there too
     if (!placements) return;
     for (const part of this.group.children) {
@@ -438,6 +507,7 @@ export class Viewer {
   /** Puts each drawn part at fn(its mesh): a 4x4 row-major placement, or null (where it was made). For a
    * motion study's frame whose files are the ones drawn: the parts move, nothing is rebuilt. */
   placeParts(fn) {
+    this.revision++;
     for (const part of this.group.children) {
       const m = fn(part.userData.mesh);
       part.matrixAutoUpdate = false;
@@ -455,7 +525,9 @@ export class Viewer {
     const box = new THREE.Box3();
     for (const part of this.group.children) {
       const { index, color, geometry } = part.userData;
-      part.visible = !hidden?.has(index);
+      const visible = !hidden?.has(index);
+      if (part.visible !== visible) this.revision++;
+      part.visible = visible;
       if (part.visible) box.union((part.userData.box ?? geometry.boundingBox).clone().applyMatrix4(part.matrix));
       const ghost = lit && !lit.has(index);
       const [solid] = part.children;
@@ -767,6 +839,53 @@ export class Viewer {
     return [Math.max(0.35, (w - left - right) / w), Math.max(0.35, (h - top - bottom) / h)];
   }
 
+  // Fit all four planes of the perspective frustum to the silhouette. The
+  // nearest corner of a long bounding box can be a long way outside a car,
+  // for instance. Include each moving part's entire swept box in a study.
+  studioFit(c, dir, right, up, th, tv) {
+    const sx = 1.18 / th, sy = 1.27 / tv;
+    let left = -Infinity, bottom = -Infinity, top = -Infinity, end = -Infinity;
+    const p = new THREE.Vector3();
+    const add = () => {
+      p.sub(c);
+      const z = p.dot(dir), x = p.dot(right) * sx, y = p.dot(up) * sy;
+      left = Math.max(left, z - x);
+      end = Math.max(end, z + x);
+      bottom = Math.max(bottom, z - y);
+      top = Math.max(top, z + y);
+    };
+    const box = (lo, hi, transform) => {
+      for (let i = 0; i < 8; i++) {
+        p.set(i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]);
+        if (transform) p.applyMatrix4(transform);
+        add();
+      }
+    };
+    let budget = 1_500_000;
+    for (const part of this.group.children) {
+      if (!part.visible) continue;
+      const u = part.userData;
+      const a = u.geometry.attributes.position;
+      if (u.box || a.count > budget) {
+        const b = u.box ?? u.geometry.boundingBox;
+        box(b.min.toArray(), b.max.toArray(), part.matrix);
+      } else {
+        budget -= a.count;
+        for (let i = 0; i < a.count; i++) {
+          p.fromBufferAttribute(a, i).applyMatrix4(part.matrix);
+          add();
+        }
+      }
+    }
+    if (!this.style.hidden?.size) for (const [lo, hi] of this.sweep ?? []) box(lo, hi);
+    const dist = Math.max((left + end) / 2, (top + bottom) / 2);
+    if (Number.isFinite(dist)) {
+      c.addScaledVector(right, (end - left) / (2 * sx));
+      c.addScaledVector(up, (top - bottom) / (2 * sy) - .033 * dist * tv);
+    }
+    return dist;
+  }
+
   // frames the bounding box in the free part of the view: the camera keeps its
   // direction (a 3/4 view the first time) and moves back until every box
   // corner is inside it
@@ -789,6 +908,10 @@ export class Viewer {
       dist = Math.max(dist, z + (1.15 * Math.abs(p.dot(right))) / th, z + (1.2 * Math.abs(p.dot(up))) / tv);
     }
     const r = this.bounds.getBoundingSphere(new THREE.Sphere()).radius || 1;
+    if (this.studioOn && (!this.extent || this.sweep)) {
+      const tight = this.studioFit(c, dir, right, up, th, tv);
+      if (Number.isFinite(tight)) dist = tight;
+    }
     dist = Math.max(dist, 1.05 * r, 1e-3);
     this.controls.target.copy(c);
     cam.position.copy(c).addScaledVector(dir, dist);
@@ -827,6 +950,12 @@ export class Viewer {
   // than its flat back; the usual corner unless another clearly sees more (as
   // tule screenshot picks it, cli/tule_cli/render.py)
   iso() {
+    const opts = this.studioOptions;
+    if (this.studioOn && Number.isFinite(opts?.azimuth) && Number.isFinite(opts?.elevation)) {
+      const a = THREE.MathUtils.degToRad(opts.azimuth);
+      const e = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(opts.elevation, -MAX_EL, MAX_EL));
+      return new THREE.Vector3(Math.cos(e)*Math.cos(a),Math.cos(e)*Math.sin(a),Math.sin(e));
+    }
     const [x, y, z] = ISO;
     const corners = [[x, y, z], [-x, y, z], [x, -y, z], [-x, -y, z]].map((c) => new THREE.Vector3(...c).normalize());
     const all = []; // [unit normal, area] of each face that points one way
@@ -943,7 +1072,7 @@ export class Viewer {
     cam.aspect = w / h;
     cam.clearViewOffset();
     cam.updateProjectionMatrix();
-    r.render(this.scene, cam);
+    this.draw();
     const out = Object.assign(document.createElement("canvas"), { width: w, height: h });
     const g = out.getContext("2d");
     g.fillStyle = background;
@@ -957,7 +1086,7 @@ export class Viewer {
     this.moved = saved.moved;
     this.fitted = saved.fitted;
     this.offset();
-    r.render(this.scene, cam);
+    this.draw();
     return out;
   }
 
@@ -1036,7 +1165,7 @@ export class Viewer {
     }
     cam.zoom = reach > 0 ? 0.94 / reach : 1;
     cam.updateProjectionMatrix();
-    r.render(this.scene, cam);
+    this.draw();
     cam.zoom = 1;
     const out = Object.assign(document.createElement("canvas"), { width: w, height: h });
     const g = out.getContext("2d");
@@ -1051,7 +1180,7 @@ export class Viewer {
     this.moved = saved.moved;
     this.fitted = saved.fitted;
     this.offset();
-    r.render(this.scene, cam);
+    this.draw();
     return out;
   }
 
@@ -1059,7 +1188,8 @@ export class Viewer {
   capture(background = palette("--view-mid")) {
     const src = this.renderer.domElement;
     if (this.renderer.getPixelRatio() !== this.ratio) this.renderer.setPixelRatio(this.ratio); // full resolution, even mid-move
-    this.renderer.render(this.scene, this.camera);
+    if (this.inStudio() && !this.dirty) this.presentation.present();
+    else this.draw();
     const out = document.createElement("canvas");
     out.width = src.width;
     out.height = src.height;

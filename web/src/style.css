@@ -593,7 +593,7 @@ main {
   position: absolute;
   top: 12px;
   left: 14px;
-  max-width: calc(100% - 420px);
+  max-width: calc(100% - 516px);
   font-size: var(--fs-body);
   font-weight: 500;
   color: var(--text);
@@ -602,7 +602,10 @@ main {
   white-space: nowrap;
   pointer-events: none;
 }
-@media (max-width: 640px) { .caption { display: none; } }
+@media (max-width: 750px) {
+  .caption { display: none; }
+  #hud .label { display: none; }
+}
 
 .outputs-empty {
   color: var(--muted);
@@ -814,7 +817,6 @@ main {
 
 @media (max-width: 640px) {
   .annot { top: auto; bottom: 8px; left: 8px; right: 8px; width: auto; max-height: 55%; }
-  #hud .label { display: none; }
   #stage.annotating .legend { display: none; }
 }
 
@@ -865,7 +867,7 @@ main {
 
 .page { position: absolute; inset: 0; display: none; overflow: auto; background: var(--bg); }
 #stage.paged .page { display: block; }
-#stage.paged #annotate-toggle, #stage.paged #fit, #stage.paged #view-link, #stage.paged #counts, #stage.paged #caption, #stage.paged #marks, #stage.paged #pick,
+#stage.paged #studio-toggle, #stage.paged #section-toggle, #stage.paged #annotate-toggle, #stage.paged #fit, #stage.paged #view-link, #stage.paged #counts, #stage.paged #caption, #stage.paged #marks, #stage.paged #pick,
 #stage.paged #ink, #stage.paged #annotate, #stage.paged #annot-shown { display: none; }
 .page-body { max-width: 920px; margin: 0 auto; padding: 52px 28px 40px; }
 .page-empty { color: var(--muted); font-size: var(--fs-body); text-align: center; margin-top: 18vh; }

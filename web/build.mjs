@@ -38,7 +38,7 @@ async function finish() {
   let v = "assets-dev";
   if (!dev) {
     const h = crypto.createHash("sha256");
-    for (const f of ["app.js", "style.css"]) h.update(await fs.readFile(path.join(out, f)));
+    for (const f of ["app.js", "studio-worker.js", "style.css"]) h.update(await fs.readFile(path.join(out, f)));
     v = `assets-${h.digest("hex").slice(0, 10)}`;
     await fs.rename(out, path.join(dist, v));
   }
@@ -87,7 +87,7 @@ await fs.mkdir(dist, { recursive: true });
 for (const f of await fs.readdir(dist)) await fs.rm(path.join(dist, f), { recursive: true, force: true });
 const ctx = await context({
   absWorkingDir: web,
-  entryPoints: { app: "src/main.js" },
+  entryPoints: { app: "src/main.js", "studio-worker": "src/studio-worker.js" },
   outdir: out,
   bundle: true,
   format: "esm",
