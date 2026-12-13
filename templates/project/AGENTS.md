@@ -2,7 +2,7 @@
 
 # Tule: start here
 
-Tule gives you, the agent, engineering computers: Linux machines with OpenCascade, the `tule` Python modeling API and engineering libraries installed, a project `/workspace` on each (autosaved continuously; `tule save` merges and saves it in git), and a web viewer where the user watches `/workspace/outputs/` live.
+Tule provides Linux machines with OpenCascade, the `tule` Python modeling API and engineering libraries installed, a project `/workspace` on each (autosaved continuously; `tule save` merges and saves it in git), and a web viewer where the user watches `/workspace/outputs/` live.
 
 ## Two ways in
 
@@ -35,6 +35,7 @@ Read one with `tule docs <topic>` (on the machine) or the connector's `guide(top
 | `modeling` | writing geometry with `tule` (values, operators, selections, tags) |
 | `bodies` | meshes (STL, scans, topopt) and implicit bodies (lattices, blends) as parts; converting between kinds |
 | `genau` | exact mesh Booleans, removed material and analytic normals |
+| `replay` | seekable 3D recordings of changing geometry |
 | `implicit-parts` | revolved 2D profiles, polar/linear repeats, wall coordinates (cooling channels, ribs), tubes, fine meshing bands in big parts |
 | `outputs` | what the viewer shows and how to write it |
 | `drawings` | shop drawings: dimensions, tolerances, callouts, sections; exploded assembly drawings, parts lists |
@@ -198,7 +199,7 @@ Read the message, change the input, rerun (`tule docs occt`).
 
 ---
 
-# Outputs: what the viewer shows
+# Outputs: the viewer
 
 The viewer shows `/workspace/outputs/` (and `work/`, `inputs/`): a folder per output: geometry, optional `output.json`, other files. `src/<name>.py` writes `outputs/<name>/`; the user sees it at once.
 
@@ -211,7 +212,9 @@ outputs/
   print/           output.json lid.step print.3mf     a print plate: one 3MF (no STLs)
 ```
 
-Geometry: STEP (faces, names, colors, tags travel inside; prefer it), STL.
+Prefer STEP for names, colors and face tags. STL is also supported.
+
+Changing topology? See `tule docs replay`.
 
 ## Writing them
 

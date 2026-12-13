@@ -674,6 +674,18 @@ def sequence(name: str, title: str | None = None, fmt: str | None = None, fps: f
 sequence.__doc__ = Sequence.__doc__
 
 
+# ---------------------------------------------------------------- replay
+
+def replay(name: str, *, title: str | None = None, fps: float = 60, window: int = 240,
+           camera: dict | None = None, ground: float | None = None):
+    """Record a seekable changing mesh with `with outputs.replay(name) as r: r.add(mesh)`.
+
+    See `tule docs replay` for tiled edits, rigid bodies, chapters and remote archives.
+    """
+    from .replay import Replay
+    return Replay(name, title=title, fps=fps, window=window, camera=camera, ground=ground)
+
+
 # ---------------------------------------------------------------- overlay
 
 def _face_entries(shape: Shape, data) -> dict:

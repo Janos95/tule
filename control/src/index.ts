@@ -51,6 +51,7 @@ import { gitKey, lfsKey, meshKey, Project, snapshotKey } from "./project";
 import { stub } from "./rpc";
 import { gpuCatalog, runpodBalance } from "./runpod";
 import { bearer, sha256hex } from "./util";
+import { readPacket, replayRoute } from "./replay";
 
 export { Project, Accounts, Host };
 
@@ -161,6 +162,10 @@ async function shareRoute(req: Request, env: Env, token: string, what: string, u
   if (!what) {
     await accounts(env).count("share_views"); // the funnel: a link opened (its outputs list, once per page)
     return json({ project: s.project, at: s.at, outputs: s.outputs });
+  }
+  if (what.startsWith("/replays/")) {
+    const [, , archive, packet] = what.split("/");
+    return readPacket(env.WORKSPACES, p.id, archive, packet, s.outputs);
   }
   if (what === "/mesh") {
     // a model's mesh, made by the machine when it was viewed or shared; 404: the viewer meshes the file itself
@@ -512,9 +517,10 @@ async function machineRoute(req: Request, env: Env, url: URL, id: string, what: 
   const slot = token ? await project.checkJoin(token) : null;
   if (!slot) return error("invalid join token", 401);
   if (what === "blobs") return blobs(req, env, id, rest, true);
+  if (what === "replays") return replayRoute(req, env.WORKSPACES, id, rest);
   if (what === "snapshots") return snapshotsRoute(req, env, id, rest, slot, url);
   if (what === "cache") return cacheRoute(req, env, id, slot, url);
-  return error("machines may only use agent, blobs, snapshots, cache, git and lfs", 403);
+  return error("machines may only use agent, blobs, snapshots, replays, cache, git and lfs", 403);
 }
 
 // ------------------------------------------------------------ the user's API
@@ -591,6 +597,7 @@ async function userApi(req: Request, env: Env, url: URL, user: User, origin: str
   }
   if (what === "snapshots") return snapshotsRoute(req, env, ref.id, rest, "", url);
   if (what === "blobs") return blobs(req, env, ref.id, rest, false);
+  if (what === "replays") return replayRoute(req, env.WORKSPACES, ref.id, rest);
   if (what === "outputs") return reply(await ops.outputs(env, user, name, origin));
   if (req.method !== "POST") return error("method not allowed", 405);
   const b = await body(req);
@@ -736,7 +743,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === "/api/device/code" || path === "/api/device/token") return deviceApi(req, env, path.split("/").pop()!);
   // a view-only link (/s/<token>): GET /api/share/<token> is the frozen outputs list, /api/share/<token>/file?path= a file
   // of its snapshot. Only storage is read: the viewer turns models into meshes in the visitor's browser.
-  const share = path.match(/^\/api\/share\/(tules_[A-Za-z0-9_-]{8,64})(\/file|\/mesh)?$/);
+  const share = path.match(/^\/api\/share\/(tules_[A-Za-z0-9_-]{8,64})(\/file|\/mesh|\/replays\/[a-f0-9]{64}\/\d{1,5})?$/);
   if (share && req.method === "GET") return shareRoute(req, env, share[1], share[2] ?? "", url);
   const preview = path.match(/^\/api\/share\/(tules_[A-Za-z0-9_-]{8,64})\/preview\.png$/);
   if (preview && req.method === "GET") {

@@ -41,7 +41,10 @@ def __dir__():
 
 def is_solid(value):
     """Recognize native high- and low-level solids without importing the extension on regular CAD paths."""
-    return type(value).__module__.startswith("genau.") and isinstance(value, (_engine().Shape, _engine().kernel.Solid))
+    if not type(value).__module__.startswith("genau."):
+        return False
+    g = _engine()
+    return isinstance(value, (g.Shape, g.kernel.Solid, g.kernel.PolyMesh))
 
 
 def solid(item, tolerance=0.05, angular=0.2):
@@ -57,6 +60,8 @@ def solid(item, tolerance=0.05, angular=0.2):
         return item
     if isinstance(item, g.kernel.Solid):
         return g.Shape(solid=item)
+    if isinstance(item, g.kernel.PolyMesh):
+        return g.Shape(raw=item)
     if isinstance(item, Shape):
         item = item.to_mesh(tolerance=tolerance, angular=angular)
     if not isinstance(item, Mesh):
@@ -74,8 +79,8 @@ def solid(item, tolerance=0.05, angular=0.2):
 def mesh(item, *, name=None, color=None, material=None) -> Mesh:
     """Make a display mesh with split normals. Retain the input for subsequent cuts."""
     g = _engine()
-    if isinstance(item, g.kernel.Solid):
-        item = g.Shape(solid=item)
+    if isinstance(item, (g.kernel.Solid, g.kernel.PolyMesh)):
+        item = solid(item)
     if not isinstance(item, g.Shape):
         raise TuleError("expected a Genau Shape or kernel solid", op="genau.mesh")
     tri = item.indices

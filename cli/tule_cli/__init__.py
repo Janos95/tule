@@ -12,6 +12,7 @@
     tule snapshot | snapshots | restore <id>   save /workspace now, list snapshots, go back to one
     tule status | down | open | join | keys add <file>
     tule share -p bracket [--status | --update | --revoke | --preview cover.png]
+    tule replay push recording -p bracket -o lib/recording.json
 
 On the machine (and on a laptop, for local files; see machine.py):
 
@@ -119,12 +120,15 @@ def project_of(args, cfg) -> str:
 # ---------------------------------------------------------------- HTTP
 
 
-def api(method: str, path: str, body: dict | bytes | None = None, timeout: float = 60) -> dict:
+def api(method: str, path: str, body: dict | bytes | None = None, timeout: float = 60,
+        *, credentials: dict | None = None) -> dict:
     """One call to the control plane. ``timeout``: the server waits up to 10 minutes for a machine to snapshot
     or restore, so those calls pass a longer one."""
-    url, token = need(load())
+    url, token = need(credentials if credentials is not None else load())
     data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
-    content_type = "image/png" if isinstance(body, bytes) else "application/json"
+    content_type = "application/json"
+    if isinstance(body, bytes):
+        content_type = "image/png" if path.endswith("/share/preview") else "application/octet-stream"
     req = urllib.request.Request(url + path, data=data, method=method, headers={
         "Authorization": f"Bearer {token}", "Content-Type": content_type, "User-Agent": "tule-cli/0.1",
     })
@@ -871,6 +875,11 @@ def main(argv=None):
     sp.add_argument("host")
     sp = add("open", cmd_open, "open the viewer")
     sp.add_argument("--print", action="store_true", help="only print the link")
+    from .replay import push
+    sp = add("replay", push, "upload an immutable geometry recording to this project")
+    sp.add_argument("action", choices=["push"])
+    sp.add_argument("directory", help="folder containing scene.tgr and the .tgd packets")
+    sp.add_argument("-o", "--output", required=True, help="write the project descriptor here, e.g. lib/recording.json")
     sp = add("share", cmd_share, "create or copy a view-only snapshot link")
     sp.description = ("Print the current link or create one. Anyone with it can view and download "
                       "a frozen copy of outputs/, work/ and inputs/. Only share with the owner's permission.")

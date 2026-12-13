@@ -1,4 +1,4 @@
-# Outputs: what the viewer shows
+# Outputs: the viewer
 
 The viewer shows `/workspace/outputs/` (and `work/`, `inputs/`): a folder per output: geometry, optional `output.json`, other files. `src/<name>.py` writes `outputs/<name>/`; the user sees it at once.
 
@@ -11,7 +11,9 @@ outputs/
   print/           output.json lid.step print.3mf     a print plate: one 3MF (no STLs)
 ```
 
-Geometry: STEP (faces, names, colors, tags travel inside; prefer it), STL.
+Prefer STEP for names, colors and face tags. STL is also supported.
+
+Changing topology? See `tule docs replay`.
 
 ## Writing them
 

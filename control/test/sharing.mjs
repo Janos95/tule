@@ -198,3 +198,53 @@ test("the installed connector's earlier domain and the canonical one validate th
     assert.equal((await list(base, "tule_invalid")).status, 401);
   }
 });
+
+test("a replay can only read its own immutable packets through a frozen link", async (t) => {
+  const { env, a, p, store, path, share, slot, bucket } = fixture(t);
+  const { gzipSync } = await import("node:zlib");
+  const { createHash } = await import("node:crypto");
+  const packet = Uint8Array.from(gzipSync("TGD1example")).buffer;
+  const hash = createHash("sha256").update(new Uint8Array(packet)).digest("hex");
+  const request = (method, suffix, body, uid = "owner") => {
+    const url = new URL(origin + "/api/projects/part/replays" + suffix);
+    const bytes = body instanceof ArrayBuffer ? body : body && JSON.stringify(body);
+    const headers = bytes ? { "Content-Length": String(bytes.byteLength ?? bytes.length) } : {};
+    return userApi(new Request(url, { method, body: bytes, headers }), env, url, a.user(uid), origin);
+  };
+  bucket.head = bucket.get;
+  const list = { hashes: [hash] };
+  assert.deepEqual(await (await request("POST", "/missing", list)).json(), { missing: [hash] });
+  assert.equal((await request("PUT", "/packets/"+hash, packet, "stranger")).status, 404);
+  assert.equal((await request("PUT", "/packets/"+"0".repeat(64), packet)).status, 400);
+  assert.equal((await request("PUT", "/packets/"+hash, packet)).status, 200);
+  assert.deepEqual(await (await request("POST", "/missing", list)).json(), { missing: [] });
+  const { archive } = await (await request("POST", "", list)).json();
+  assert.equal(archive, createHash("sha256").update(JSON.stringify([hash])).digest("hex"));
+  assert.deepEqual(await (await request("GET", "/"+archive+"/0")).arrayBuffer(), packet);
+  assert.equal((await request("GET", "/"+archive+"/1")).status, 404);
+  assert.equal((await request("GET", "/"+archive+"/0", undefined, "stranger")).status, 404);
+  const foreign = "d".repeat(64);
+  store.set(path+"blobs/"+foreign, packet);
+  const bad = await (await request("POST", "", {hashes:[foreign]})).json();
+  assert.equal((await request("GET", "/"+bad.archive+"/0")).status, 404);
+  const visit = (link, id) => {
+    const token = link.split("/").pop();
+    const action = "/replays/"+id+"/0";
+    const url = new URL(origin+"/api/share/"+token+action);
+    return shareRoute(new Request(url), env, token, action, url);
+  };
+  const first = await share("create");
+  const manifest = path+"snapshots/"+slot.snapshot+".json";
+  const frozen = JSON.parse(store.get(manifest));
+  frozen.files["outputs/part/scene.tgr"] = {s: 8, h:["model"]};
+  store.set(manifest, JSON.stringify(frozen));
+  p.outputs.get("cloud").push({name:"model",meta:{kind:"replay",archive},
+    files:[{path:"outputs/part/scene.tgr",file:"scene.tgr"}]});
+  assert.equal((await visit(first.url, archive)).status, 404);
+  const next = await share("update");
+  assert.deepEqual(await (await visit(next.url, archive)).arrayBuffer(), packet);
+  const different = await (await request("POST", "", {hashes:[hash,hash]})).json();
+  assert.equal((await visit(next.url, different.archive)).status, 404);
+  await share("revoke");
+  assert.equal((await visit(next.url, archive)).status, 404);
+});
