@@ -10,11 +10,25 @@ import sys
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from http.client import IncompleteRead
 from pathlib import Path
 
 from . import CliError
 
 _MAX = 12 << 20
+
+
+def _request(method, path, data, credentials, **kw):
+    # Every operation here is a read or an immutable, content-addressed
+    # write. A lost response is safe to repeat, including a TLS read error.
+    from . import api
+    for i in range(4):
+        try:
+            return api(method, path, data, timeout=120, credentials=credentials, **kw)
+        except (CliError, OSError, IncompleteRead) as e:
+            if i == 3:
+                raise CliError(str(e)) from None
+            time.sleep(0.5 * 2**i)
 
 
 def _project(args):
@@ -48,7 +62,6 @@ def _read(file, size=None):
 def machine_reader():
     """Read immutable packets with the current machine's project credentials."""
     from types import SimpleNamespace
-    from . import api
     from .gitremote import MACHINE
     if not os.path.isfile(MACHINE):
         raise ValueError("open this archive on a Tule machine or supply fetch=")
@@ -57,8 +70,8 @@ def machine_reader():
     def fetch(archive, i):
         if not re.fullmatch("[a-f0-9]{64}", archive) or type(i) is not int or not 0 <= i < 100_000:
             raise CliError("invalid replay packet reference")
-        return api("GET", f"/api/projects/{project}/replays/{archive}/{i}",
-                   timeout=120, credentials=credentials, binary_limit=_MAX)
+        return _request("GET", f"/api/projects/{project}/replays/{archive}/{i}",
+                        None, credentials, binary_limit=_MAX)
 
     return fetch
 
@@ -71,7 +84,6 @@ def push(args):
 
 
 def _push(args):
-    from . import api
     folder = Path(args.directory)
     out = Path(args.output)
     if out.suffix != ".json" or out.name == "output.json":
@@ -90,13 +102,7 @@ def _push(args):
     base = f"/api/projects/{project}/replays"
 
     def request(method, path, data):
-        for i in range(4):
-            try:
-                return api(method, base+path, data, timeout=120, credentials=credentials)
-            except CliError:
-                if i == 3:
-                    raise
-                time.sleep(0.5 * 2**i)
+        return _request(method, base+path, data, credentials)
 
     files, hashes = {}, []
     for i, size in enumerate(sizes):

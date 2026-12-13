@@ -56,7 +56,8 @@ def test_machine_reads_only_its_archive(tmp_path, monkeypatch):
     credentials.write_text(json.dumps({"project": "p_1234abcd", "token": "machine"}))
     seen = []
 
-    def get(method, url, **kwargs):
+    def get(method, url, data, **kwargs):
+        assert data is None
         assert method == "GET" and kwargs["binary_limit"] == 12 << 20
         assert kwargs["credentials"]["token"] == "machine"
         seen.append(url)
@@ -68,6 +69,23 @@ def test_machine_reads_only_its_archive(tmp_path, monkeypatch):
     with pytest.raises(tule_cli.CliError):
         fetch("../anything", 3)
     assert seen == ["/api/projects/p_1234abcd/replays/"+"0"*64+"/3"]
+
+
+def test_retry_lost_replay_response(monkeypatch):
+    from ssl import SSLError
+    from tule_cli.replay import _request
+    attempts = []
+
+    def api(method, path, data, **kwargs):
+        attempts.append((method, path, data))
+        if len(attempts) == 1:
+            raise SSLError("interrupted response")
+        return {"stored": True}
+
+    monkeypatch.setattr(tule_cli, "api", api)
+    monkeypatch.setattr("tule_cli.replay.time.sleep", lambda _: None)
+    assert _request("PUT", "/packets/1", b"test", {}) == {"stored": True}
+    assert attempts == [("PUT", "/packets/1", b"test")]*2
 
 
 def test_replay_screenshot(tmp_path, monkeypatch):
