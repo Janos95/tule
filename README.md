@@ -26,6 +26,13 @@ tule open -p bracket                     # the viewer shows outputs/part
 tule save -p bracket -m "First bracket"  # commit and push the project's history
 ```
 
+The owner link requires sign-in. Use `tule share -p bracket --status` to check for a public link
+or `tule share -p bracket` to create or copy one. Anyone with the link can view and download the
+frozen contents of **outputs/, work/ and inputs/**. Inspect these folders before publishing.
+Use `--update` for a new snapshot and URL, `--preview cover.png` to set the preview, or `--revoke`
+to turn sharing off. An update disables the previous URL. Agents can check with `info(what="share")`
+and publish with the `share` tool when asked. See [sharing commands](skills/setup.md#view-only-links).
+
 Projects run on Tule cloud by default. They can also run on your own computers (Connect a computer on the
 projects page) or on GPUs in your RunPod account (a RunPod API key in Settings, then
 `tule up --machine gpu-rtx4090`; `tule gpus` lists prices). A project can run on several machines at once, each

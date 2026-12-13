@@ -11,6 +11,7 @@
     tule proxy tule-bracket                  the SSH ProxyCommand: stdin/stdout over the WebSocket tunnel
     tule snapshot | snapshots | restore <id>   save /workspace now, list snapshots, go back to one
     tule status | down | open | join | keys add <file>
+    tule share -p bracket [--status | --update | --revoke | --preview cover.png]
 
 On the machine (and on a laptop, for local files; see machine.py):
 
@@ -118,13 +119,14 @@ def project_of(args, cfg) -> str:
 # ---------------------------------------------------------------- HTTP
 
 
-def api(method: str, path: str, body: dict | None = None, timeout: float = 60) -> dict:
+def api(method: str, path: str, body: dict | bytes | None = None, timeout: float = 60) -> dict:
     """One call to the control plane. ``timeout``: the server waits up to 10 minutes for a machine to snapshot
     or restore, so those calls pass a longer one."""
     url, token = need(load())
-    data = json.dumps(body).encode() if body is not None else None
+    data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
+    content_type = "image/png" if isinstance(body, bytes) else "application/json"
     req = urllib.request.Request(url + path, data=data, method=method, headers={
-        "Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": "tule-cli/0.1",
+        "Authorization": f"Bearer {token}", "Content-Type": content_type, "User-Agent": "tule-cli/0.1",
     })
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -742,6 +744,35 @@ def cmd_open(args):
         webbrowser.open(link)
 
 
+def cmd_share(args):
+    if args.machine is not None and (args.status or args.revoke or args.preview is not None):
+        raise CliError("--machine selects a copy only when creating or updating a link")
+    p = project_of(args, load())
+    endpoint = f"/api/projects/{p}/share"
+    if args.status:
+        result = api("GET", endpoint)
+    elif args.revoke:
+        result = api("DELETE", endpoint)
+    elif args.preview is not None:
+        try:
+            with open(args.preview, "rb") as f:
+                image = f.read((2 << 20) + 1)
+        except OSError as e:
+            raise CliError(str(e)) from None
+        if len(image) > 2 << 20 or not image.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise CliError("the preview must be a PNG of at most 2 MB")
+        result = api("PUT", endpoint + "/preview", image)
+    else:
+        options = {"action": "update" if args.update else "create"}
+        if args.machine is not None:
+            options["machine"] = args.machine
+        result = api("POST", endpoint, options, timeout=650)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(result.get("preview") or result.get("url") or f"tule: {p} is not shared")
+
+
 def cmd_snapshot(args):
     cfg = load()
     if not args.project and not (cfg.get("url") and cfg.get("token")):
@@ -840,6 +871,16 @@ def main(argv=None):
     sp.add_argument("host")
     sp = add("open", cmd_open, "open the viewer")
     sp.add_argument("--print", action="store_true", help="only print the link")
+    sp = add("share", cmd_share, "create or copy a view-only snapshot link")
+    sp.description = ("Print the current link or create one. Anyone with it can view and download "
+                      "a frozen copy of outputs/, work/ and inputs/. Only share with the owner's permission.")
+    link = sp.add_mutually_exclusive_group()
+    link.add_argument("--status", action="store_true", help="check the link without publishing anything")
+    link.add_argument("--update", action="store_true", help="replace the link with a new snapshot and URL, disabling the old URL")
+    link.add_argument("--preview", metavar="FILE", help="use this local PNG as the link preview (up to 2 MB, ideally 1200 x 630)")
+    link.add_argument("--revoke", action="store_true", help="disable the link")
+    sp.add_argument("--machine", help="which copy to publish (default: the one the viewer opens)")
+    sp.add_argument("--json", action="store_true", help="print the full response as JSON")
     add("join", cmd_join, "a join token for a machine you start yourself")
     sp = add("snapshot", cmd_snapshot, "autosave /workspace now (on the machine: through the local tule-agent)")
     sp.add_argument("--machine")

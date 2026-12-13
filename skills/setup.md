@@ -56,3 +56,17 @@ tule forget -p bracket --machine rechenknecht   # drop a stopped machine's unsav
 ## The viewer
 
 `tule open -p bracket` opens it (`--print` prints the link to hand to the user). It shows the outputs live; the user can pick faces and draw on the model (see `annotations`).
+
+## View-only links
+
+An owner link from `tule open` requires sign-in. Only publish when the user asks. Anyone with the public link can view and download a frozen copy of **all** viewer files in `outputs/`, `work/` and `inputs/`. Check those folders before publishing. Source files outside them stay private. A link works while the machine is stopped.
+
+| Goal | MCP tool and arguments | CLI on the signed-in computer |
+|---|---|---|
+| Check without publishing | `info(what="share", project="bracket")` | `tule share -p bracket --status` |
+| Copy the link or publish if absent | `share(action="create", project="bracket")` | `tule share -p bracket` |
+| Replace the link | `share(action="update", project="bracket")` | `tule share -p bracket --update` |
+| Set a preview image | `share(action="preview", project="bracket", path="work/view/cover.png")` | `tule share -p bracket --preview cover.png` |
+| Disable the link | `share(action="revoke", project="bracket")` | `tule share -p bracket --revoke` |
+
+Creation and updates accept `machine` or `--machine` to select a copy. Updating replaces the URL and clears its preview. Use a 1200 × 630 PNG up to 2 MB. MCP uses a file in the shared snapshot. The CLI uploads a local file. Guests and support accounts cannot publish.
