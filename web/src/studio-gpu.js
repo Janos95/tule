@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { geometry, ground, moving, present, indirect, resolve } from "./replay-wgsl.js";
+import { ReplayLayer } from "./replay-layer.js";
+import { geometry, ground, blur, moving, present, indirect, resolve } from "./replay-wgsl.js";
 
 // A measured response for each finish. Other projects can tint the metal or
 // use ordinary painted surfaces with the same lighting and shadow passes.
@@ -75,6 +76,7 @@ export class StudioGPU {
     this.closed = false;
     this.samples = 0;
     this.inFlight = 0;
+    this.layer = new ReplayLayer();
   }
 
   buffer(size, flags, data) {
@@ -87,20 +89,25 @@ export class StudioGPU {
     const d = this.device;
     const modules = await Promise.all([moduleOf(d, geometry, "Studio surface"), moduleOf(d, ground, "Studio floor"),
       moduleOf(d, moving, "Studio light"), moduleOf(d, present, "Studio output"), studioAtlas(),
-      moduleOf(d,indirect,"Studio secondary rays"),moduleOf(d,resolve,"Studio accumulate")]);
-    const [geo, floor, light, screen, image, rays, post] = modules;
+      moduleOf(d,indirect,"Studio secondary rays"),moduleOf(d,resolve,"Studio accumulate"),moduleOf(d,blur,"Studio shadows")]);
+    const [geo, floor, light, screen, image, rays, post, filter] = modules;
     const format = navigator.gpu.getPreferredCanvasFormat();
     const faces = { layout:"auto", primitive:{topology:"triangle-list", cullMode:"none"},
       depthStencil:{format:"depth32float",depthWriteEnabled:true,depthCompare:"less"} };
+    const max = {operation:"max",srcFactor:"one",dstFactor:"one"};
     const compute = (module, entryPoint) => d.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint}});
-    [this.draw, this.shadow, this.floor, this.shade, this.present, this.rays, this.post, this.groundRays] = await Promise.all([
+    [this.draw, this.shadow, this.floor, this.shade, this.present, this.rays, this.post, this.groundRays, this.preview, this.antialias, this.blurX, this.blurY] = await Promise.all([
       d.createRenderPipelineAsync({ ...faces, vertex:{module:geo,entryPoint:"draw",buffers:[layout]},
         fragment:{module:geo,entryPoint:"surface",targets:[{format:"rgba16float"},{format:"rgba16float"}]} }),
-      d.createRenderPipelineAsync({ ...faces, vertex:{module:geo,entryPoint:"shadow",buffers:[layout]} }),
+      d.createRenderPipelineAsync({ layout:"auto", vertex:{module:geo,entryPoint:"shadow",buffers:[layout]},
+        fragment:{module:geo,entryPoint:"footprint",targets:[{format:"rg16float",blend:{color:max,alpha:max}}]} }),
       compute(floor, "project"), compute(light, "light"),
       d.createRenderPipelineAsync({ layout:"auto", vertex:{module:screen,entryPoint:"quad"},
         fragment:{module:screen,entryPoint:"show",targets:[{format}]} }),
-      compute(rays, "sampleRays"), compute(post, "filterRays"), compute(rays, "floorRays"),
+      compute(rays, "sampleRays"), compute(post, "filterRays"), compute(rays, "floorRays"), compute(light, "preview"),
+      d.createRenderPipelineAsync({ layout:"auto", vertex:{module:screen,entryPoint:"quad"},
+        fragment:{module:screen,entryPoint:"antialias",targets:[{format}]} }),
+      compute(filter,"horizontal"), compute(filter,"vertical"),
     ]);
     this.sampler = d.createSampler({minFilter:"linear",magFilter:"linear"});
     const finishes = finishTable(this.meta);
@@ -123,28 +130,65 @@ export class StudioGPU {
 
   texture(w, h, format, compute = false) {
     const texture = this.device.createTexture({ size:[w,h], format,
-      usage:GPUTextureUsage.TEXTURE_BINDING | (compute ? GPUTextureUsage.STORAGE_BINDING : GPUTextureUsage.RENDER_ATTACHMENT) });
+      usage:GPUTextureUsage.TEXTURE_BINDING | (compute ? GPUTextureUsage.STORAGE_BINDING :
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST) });
     this.textures.push(texture);
-    return texture.createView();
+    const view=texture.createView();
+    if (!compute) this.attachments.set(view,{ texture, size:[w,h] });
+    return view;
+  }
+
+  // Copy the unlit surfaces and exact depth, then depth-test moving bodies
+  // and edited triangles against them. No shading is taken from an old frame.
+  layerTargets(encoder, draw, layer, pipeline, group, targets, depth) {
+    if (!layer) return draw(pipeline,group,targets,depth);
+    const source = (view) => {
+      const a=this.attachments.get(view);
+      if (!a.saved) {
+        a.saved=this.device.createTexture({ size:a.size, format:a.texture.format,
+          usage:GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+        a.view=a.saved.createView();
+        this.textures.push(a.saved);
+      }
+      return a.view;
+    };
+    if (layer.bake) draw(pipeline,group,targets.map(source),depth && source(depth),layer.bake);
+    for(const view of depth ? [...targets,depth] : targets) {
+      const {saved,texture,size}=this.attachments.get(view);
+      encoder.copyTextureToTexture({texture:saved},{texture},size);
+    }
+    if (layer.live.length) draw(pipeline,group,targets,depth,layer.live,"load");
   }
 
   resize(w,h) {
     if (this.width === w && this.height === h) return;
     for (const a of this.textures) a.destroy();
     this.textures = [];
+    this.attachments = new Map();
+    this.layer.clear();
     this.width = w; this.height = h;
     this.canvas.width = w; this.canvas.height = h;
     this.hit = this.texture(w,h,"rgba16float");
     this.position = this.texture(w,h,"rgba16float");
     this.depth = this.texture(w,h,"depth32float");
-    this.map = this.texture(512,512,"depth32float");
+    this.map = this.texture(512,512,"rg16float");
     this.sw = Math.ceil(w/4); this.sh = Math.ceil(h/4);
     this.shadows = this.texture(this.sw,this.sh,"rgba8unorm",true);
+    const intermediate=this.texture(this.sw,this.sh,"rgba8unorm",true);
+    this.horizontal=this.bind(this.blurX,[this.shadows,intermediate]);
+    this.vertical=this.bind(this.blurY,[intermediate,this.shadows]);
     this.color = this.texture(w,h,"rgba8unorm",true);
+    this.indirect = this.texture(w,h,"rgba16float",true);
+    this.previewLight = this.device.createBindGroup({layout:this.preview.getBindGroupLayout(0),entries:[
+      {binding:0,resource:{buffer:this.uniform}}, {binding:1,resource:this.hit},
+      {binding:3,resource:this.depth}, {binding:4,resource:this.atlas.createView()},
+      {binding:5,resource:this.sampler}, {binding:6,resource:{buffer:this.materials}},
+      {binding:10,resource:this.indirect},
+    ]});
     this.project = this.bind(this.floor,[{buffer:this.uniform},this.map,this.shadows]);
     this.lighting = this.bind(this.shade,[{buffer:this.uniform},this.hit,this.position,this.depth,this.atlas.createView(),
-      this.sampler,{buffer:this.materials},this.shadows,this.color]);
-    this.view = this.bind(this.present,[this.color,this.sampler]);
+      this.sampler,{buffer:this.materials},this.shadows,this.color,this.indirect]);
+    this.view = this.bind(this.antialias,[this.color,this.sampler]);
     this.accumulation=null;
     this.samples=0;
     this.rayGroup=null;
@@ -198,7 +242,7 @@ export class StudioGPU {
     this.device.queue.writeBuffer(this.poses,0,this.matrices);
   }
 
-  render(view, pages, poses, frame, pass=null) {
+  render(view, pages, poses, frame, pass=null, playing=false) {
     const d=this.device;
     if (this.frame!==frame) this.dropScene();
     this.camera(view,poses);
@@ -219,21 +263,25 @@ export class StudioGPU {
     }
     this.triangles=count;
     const enc=d.createCommandEncoder();
-    const draw=(pipeline,group,targets,depth)=>{
+    const draw=(pipeline,group,targets,depth,items=active,loadOp="clear")=>{
       const pass=enc.beginRenderPass({
-        colorAttachments:targets.map(view=>({view,loadOp:"clear",clearValue:[0,0,0,0],storeOp:"store"})),
-        depthStencilAttachment:{view:depth,depthLoadOp:"clear",depthClearValue:1,depthStoreOp:"store"},
+        colorAttachments:targets.map(view=>({view,loadOp,clearValue:[0,0,0,0],storeOp:"store"})),
+        depthStencilAttachment:depth && {view:depth,depthLoadOp:loadOp,depthClearValue:1,depthStoreOp:"store"},
       });
       pass.setPipeline(pipeline);pass.setBindGroup(0,group);
-      for(const {a,page} of active){
+      for(const {a,page} of items){
         pass.setVertexBuffer(0,a.v);pass.setIndexBuffer(a.i,"uint32");
         pass.drawIndexed(page.count*3,1,0,0,page.body);
       }
       pass.end();
     };
-    draw(this.draw,this.geo,[this.hit,this.position],this.depth);
-    if(this.meta.ground!=null && this.shadowFrame!==frame && (pass || this.shadowFrame<0 || count<500000 || Math.abs(frame-this.shadowFrame)>=5)){
-      draw(this.shadow,this.lightSpace,[],this.map);
+    let layer;
+    if(playing && this.studio && count>=this.layer.threshold){
+      layer=this.layer.select(active,this.matrices,this.values,frame);
+    } else this.layer.clear();
+    this.layerTargets(enc,draw,layer,this.draw,this.geo,[this.hit,this.position],this.depth);
+    if(this.studio && this.meta.ground!=null && (this.shadowFrame!==frame || layer?.bake)){
+      this.layerTargets(enc,draw,layer,this.shadow,this.lightSpace,[this.map]);
       this.shadowFrame=frame;
     }
     const compute=(pipeline,group,w,h)=>{
@@ -241,8 +289,15 @@ export class StudioGPU {
       pass.setPipeline(pipeline);pass.setBindGroup(0,group);
       pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
     };
-    if(!pass||!pass.index)compute(this.floor,this.project,this.sw,this.sh);
-    if(!pass?.rays)compute(this.shade,this.lighting,this.width,this.height);
+    if(this.studio && !pass?.rays && (!pass||!pass.index)){
+      compute(this.floor,this.project,this.sw,this.sh);
+      compute(this.blurX,this.horizontal,this.sw,this.sh);
+      compute(this.blurY,this.vertical,this.sw,this.sh);
+    }
+    if(!pass?.rays){
+      if(this.studio)compute(this.preview,this.previewLight,this.width,this.height);
+      compute(this.shade,this.lighting,this.width,this.height);
+    }
     if(pass){
       const dst=pass.index%2;
       if(pass.rays){
@@ -261,7 +316,7 @@ export class StudioGPU {
     this.display=bindings;
     const target=this.ctx.getCurrentTexture().createView();
     const pass=enc.beginRenderPass({colorAttachments:[{view:target,loadOp:"clear",clearValue:[1,1,1,1],storeOp:"store"}]});
-    pass.setPipeline(this.present);pass.setBindGroup(0,bindings);pass.draw(3);pass.end();
+    pass.setPipeline(bindings===this.view?this.antialias:this.present);pass.setBindGroup(0,bindings);pass.draw(3);pass.end();
     const q=this.device.queue;
     q.submit([enc.finish()]);
     this.inFlight++;
@@ -271,7 +326,6 @@ export class StudioGPU {
   prepareSamples(){
     if(!this.accumulation){
       const image=()=>this.texture(this.width,this.height,"rgba16float",true);
-      this.indirect=image();
       this.groundLight=this.texture(this.sw,this.sh,"rgba16float",true);
       const pair=[image(),image()];
       this.accumulation=pair.map((target,i)=>({
@@ -370,6 +424,8 @@ export class StudioGPU {
     this.dropScene();
     this.ctx?.unconfigure();
     this.device.destroy();
+    this.layer.clear();
+    this.attachments?.clear();
     this.cache.clear();
   }
 }

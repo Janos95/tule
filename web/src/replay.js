@@ -309,7 +309,7 @@ export class Replay {
       const {pages,motion}=this.active;
       for(const page of pages)page.seek(t);
       placements(m,motion,t,this.poses);
-      r.render(this.orbit.view(),pages,this.poses,t);
+      r.render(this.orbit.view(),pages,this.poses,t,null,this.playing);
       this.draws++;
       this.frame=t;
       this.dirty=false;

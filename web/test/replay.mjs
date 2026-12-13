@@ -3,9 +3,38 @@ import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import { indexOfReplay, decodePacket, placements, Faces } from "../src/replay-codec.js";
 import { buildReplayScene } from "../src/studio-worker.js";
+import { ReplayLayer } from "../src/replay-layer.js";
 
 const compressed = (...parts) => Uint8Array.from(gzipSync(Buffer.concat(parts.map(a => Buffer.from(a.buffer))))).buffer;
 const limits = {frames:500,window:4,bodies:2,materials:1};
+test("cached surfaces require identical visible faces, model pose and camera",()=>{
+  const cache = new ReplayLayer(4);
+  const stock={page:{version:0,body:0,count:7,stop:500}};
+  const cut={page:{version:1,body:0,count:5,events:[0],life:[12],cursor:0}};
+  const tool={page:{version:0,body:1,count:2,stop:500}};
+  const active=[stock,cut,tool], poses=new Float32Array(48), camera=new Float32Array(32);
+  const run=(frame,list=active)=>cache.select(list,poses,camera,frame);
+  assert.equal(run(1),null);
+  poses[27]++;
+  assert.deepEqual(run(2),{bake:[stock],live:[cut,tool]});
+  poses[27]++; cut.page.version++; tool.page.count++;
+  assert.deepEqual(run(3),{live:[cut,tool]});
+  stock.page.count--;
+  assert.ok(run(4).bake.includes(stock));
+  stock.page.version++;
+  assert.ok(run(5).bake.includes(stock));
+  assert.equal(run(6,[cut,tool]),null);
+  assert.ok(run(7).bake.includes(stock));
+  poses[3]=1e-7;
+  assert.equal(run(8),null);
+  assert.ok(run(9).bake.includes(stock));
+  camera[0]=.01;
+  assert.equal(run(10),null);
+  assert.ok(run(11).bake.includes(stock));
+  cache.clear();
+  assert.equal(run(12),null);
+});
+
 function packet({life=[0,10, 10,15, 10,20, 11,12], vertex=2, mat=0}={}) {
   const p = new Float32Array(15);
   const n = new Int16Array(p.buffer);

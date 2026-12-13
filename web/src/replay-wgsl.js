@@ -68,15 +68,39 @@ struct Surface { @location(0) normal:vec4f, @location(1) local:vec4f }
   let uv=(w.xy-h*v.light.xy-v.floor.xy)*v.floor.w;
   return vec4f(uv.x,uv.y,h*v.floor.w*.5,1.);
 }
+@fragment fn footprint(@builtin(position) p:vec4f) -> @location(0) vec4f {
+  // A max blend records both sides of the model in one projection.
+  return vec4f(1.-p.z,p.z,0.,1.);
+}
 `;
 
 export const ground = shared + /* wgsl */ `
-@group(0) @binding(1) var depth:texture_depth_2d;
+@group(0) @binding(1) var footprint:texture_2d<f32>;
 @group(0) @binding(2) var out:texture_storage_2d<rgba8unorm,write>;
-fn elevation(xy:vec2f) -> f32 {
-  let q=vec2f(xy.x,-xy.y)*.5+.5;
-  if(any(abs(xy)>=vec2f(1.))){return 2.;}
-  return textureLoad(depth,vec2i(q*vec2f(textureDimensions(depth))),0)*2.;
+
+// March toward a disk light through the height range of the live model.
+// Distances are relative to the extent. The first steps resolve small
+// contact shadows around feet before opening up under the rest of the body.
+fn occluder(pos:vec2f, ray:vec2f, offset:f32) -> f32 {
+  let dim=vec2f(textureDimensions(footprint));
+  var h=.0002;
+  var step=.0035;
+  for(var i=0;i<19;i++){
+    let t=h+step*offset;
+    let p=pos+t*ray;
+    if(all(abs(p)<vec2f(1.))){
+      let q=vec2f(p.x,-p.y)*.5+.5;
+      let a=textureLoad(footprint,vec2i(q*dim),0).xy;
+      let lo=(1.-a.x)*2.;
+      let hi=a.y*2.;
+      if(t>=lo-.4*step && t<=hi+.4*step && a.x+a.y>0.){
+        return max(lo,t)*length(vec3f(ray+v.light.xy,1.))*(350.*1.28);
+      }
+    }
+    h+=step;
+    step*=1.286;
+  }
+  return 660.;
 }
 @compute @workgroup_size(8,8) fn project(@builtin(global_invocation_id) id:vec3u) {
   let dims=textureDimensions(out);
@@ -86,19 +110,45 @@ fn elevation(xy:vec2f) -> f32 {
   let p=(vec2f(xy)+.5)*v.screen.xy/vec2f(dims);
   let w=plane(p);
   let pos=(w.xy+v.eye.xy*((v.floor.z-w.z)/v.eye.z)-v.floor.xy)*v.floor.w;
-  if(any(abs(pos)>vec2f(1.4))){textureStore(out,xy,vec4f(0));return;}
+  if(any(abs(pos)>vec2f(1.65))){textureStore(out,xy,vec4f(0));return;}
   var sum=vec2f(0.);
-  let a=noise(p)*6.2831853;
+  let a=noise(vec2f(xy))*6.2831853;
+  let off=noise(vec2f(xy.yx)+vec2f(73.,13.));
   var q=vec2f(cos(a),sin(a));
-  for(var i=0;i<32;i++){
+  for(var i=0;i<24;i++){
     q=spin(q);
-    let r=sqrt((f32(i)+.43)/32.);
-    let d=elevation(pos+q*r*.278);
-    let h=elevation(pos+q*r*.032);
-    sum+=vec2f(1.-smoothstep(.41,1.18,d),exp(-h*19.));
+    let r=sqrt((f32(i)+off)/24.);
+    let h=occluder(pos,q*r*.97,fract(off+.414214*f32(i)));
+    sum+=vec2f(1.-smoothstep(220.,565.,h),exp(-h*.044));
   }
-  let c=vec2f(.305,.377)*sum/32.;
+  let c=vec2f(.576,.238)*sum/24.;
   textureStore(out,xy,vec4f(c*smoothstep(.01,.22,v.eye.z),0.,1.));
+}
+`;
+
+// The two lobes have different filter widths. Work at quarter resolution
+// and interpolate once per background pixel in the final pass.
+export const blur = /* wgsl */ `
+@group(0) @binding(0) var source:texture_2d<f32>;
+@group(0) @binding(1) var targetImage:texture_storage_2d<rgba8unorm,write>;
+fn spread(id:vec2u, axis:vec2i){
+  let dims=textureDimensions(source);
+  if(any(id>=dims)){return;}
+  var sum=vec2f(0.);
+  var weight=vec2f(0.);
+  for(var i=-9;i<=9;i++){
+    let w=exp2(-vec2f(.066,.69)*f32(i*i));
+    let q=clamp(vec2i(id)+axis*i,vec2i(0),vec2i(dims)-1);
+    sum+=w*textureLoad(source,q,0).xy;
+    weight+=w;
+  }
+  textureStore(targetImage,vec2i(id),vec4f(sum/weight,0.,1.));
+}
+@compute @workgroup_size(8,8) fn horizontal(@builtin(global_invocation_id) id:vec3u){
+  spread(id.xy,vec2i(1,0));
+}
+@compute @workgroup_size(8,8) fn vertical(@builtin(global_invocation_id) id:vec3u){
+  spread(id.xy,vec2i(0,1));
 }
 `;
 
@@ -146,21 +196,17 @@ export const moving = shared + /* wgsl */ `
 @group(0) @binding(6) var<storage,read> materials:array<Finish>;
 @group(0) @binding(7) var shadows:texture_2d<f32>;
 @group(0) @binding(8) var out:texture_storage_2d<rgba8unorm,write>;
+@group(0) @binding(9) var direct:texture_2d<f32>;
+@group(0) @binding(10) var indirectLight:texture_storage_2d<rgba16float,write>;
 ` + lookup + /* wgsl */ `
 fn shadowAt(uv:vec2f) -> f32 {
-  let dx=1./v.screen.xy;
-  var value=vec2f(0.);
-  for(var i=-1;i<=1;i++){ for(var j=-1;j<=1;j++){
-    value+=textureSampleLevel(shadows,linear,uv+dx*vec2f(f32(i),f32(j))*6.,0.).xy;
-  }}
-  return .111111*value.x+textureSampleLevel(shadows,linear,uv,0.).y;
+  return dot(textureSampleLevel(shadows,linear,uv,0.).xy,vec2f(1.));
 }
-fn trace(p:vec2f,z:f32,n:vec3f) -> vec4f {
-  let d=reflect(vec3f(0.,0.,-1.),n);
+fn trace(p:vec2f,z:f32,d:vec3f) -> vec4f {
   let u=vec2f(d.x,-d.y)/v.screen.z;
   let span=v.center.w;
   var last=0.;
-  for(var j=0;j<14;j++) {
+  for(var j=0;j<18;j++) {
     let t=(.6+.41*f32(j*j)+.73*f32(j))*span;
     let q=p+u*t;
     if(any(q<vec2f(0.))||any(q>=v.screen.xy)){break;}
@@ -179,13 +225,74 @@ fn trace(p:vec2f,z:f32,n:vec3f) -> vec4f {
       if(hit.w>0. && cosI>0.) {
         let m=u32(hit.w-.5);
         let c=metal(normalize(hn+vec3f(0.,0.,max(0.,cosI-hn.z))),m);
-        let weight=.43*smoothstep(.01,.4,cosI)*(1.-smoothstep(34.,94.,t/span));
+        let weight=.9*smoothstep(.01,.4,cosI)*(1.-smoothstep(56.,160.,t/span));
         return weight*vec4f(c*.88,1.);
       }
     }
     last=h;
   }
   return vec4f(0.);
+}
+// Integrate the visible portion of the cosine lobe in each vertical slice.
+// The normal sets the tangent angle, so a steep plane doesn't occlude itself.
+fn ambient(pix:vec2i,z:f32,n:vec3f,angle:f32,shift:f32) -> f32 {
+  let step=v.center.w/v.screen.z;
+  var rot=vec2f(cos(angle),sin(angle));
+  var occ=0.;
+  for(var i=0;i<6;i++){
+    let nx=dot(n.xy,rot);
+    let nz=max(.0001,n.z);
+    let h2=nx*nx+nz*nz;
+    let tangent=-nx*inverseSqrt(h2);
+    var sine=tangent;
+    var dist=0.;
+    var r=(.40+shift*.26)*step;
+    for(var j=0;j<7;j++){
+      let delta=round(vec2f(rot.x,-rot.y)*max(1.,r));
+      r*=2.29;
+      let q=pix+vec2i(delta);
+      if(any(q<vec2i(0))||any(q>=vec2i(v.screen.xy))){break;}
+      let dz=(z-textureLoad(depth,q,0))*v.eye.w/v.center.w;
+      let sep=length(delta)/step;
+      let h=dz-.08/nz;
+      let len2=sep*sep+h*h;
+      let s=h*inverseSqrt(len2+.0000001);
+      let w=1./(1.+.0012*len2);
+      // Span is measured from the surface tangent, with range falloff.
+      let f=(s-tangent)*sqrt(w);
+      if(f>(sine-tangent)*sqrt(dist)){
+        sine=s;
+        dist=w;
+      }
+    }
+    let horizon=asin(clamp(sine,-1.,1.))-asin(clamp(tangent,-1.,1.));
+    occ+=dist*(nx*(horizon+sine*sqrt(max(0.,1.-sine*sine)))+nz*sine*sine);
+    rot=vec2f(.5*rot.x-.8660254*rot.y,.8660254*rot.x+.5*rot.y);
+  }
+  return clamp(occ/6.,0.,.985);
+}
+@compute @workgroup_size(8,8) fn preview(@builtin(global_invocation_id) id:vec3u) {
+  let pix=vec2i(id.xy); let xy=vec2f(pix)+.5;
+  if(any(xy>=v.screen.xy)){return;}
+  let hit=textureLoad(hits,pix,0);
+  if(hit.w<.5){return;}
+  let n=view(normalize(hit.xyz));
+  let m=u32(hit.w-.5);
+  let z=textureLoad(depth,pix,0);
+  let phase=noise(xy.yx+vec2f(53.,27.));
+  let angle=noise(xy)*6.283185;
+  let occ=ambient(pix,z,n,angle,phase);
+  let rr=reflect(vec3f(0.,0.,-1.),n);
+  let s=materials[m].surface;
+  let spread=clamp(s.z*s.z*.48,.0002,.5);
+  let b=normalize(cross(select(vec3f(0.,0.,1.),vec3f(0.,1.,0.),abs(rr.z)>.93),rr));
+  let d=rr*sqrt(1.-phase*spread)+sqrt(spread*phase)*(b*cos(angle)+cross(rr,b)*sin(angle));
+  var c=vec3f(0.);
+  if(s.y>0. && dot(n,d)>0.){
+    let bounced=trace(xy,z,d);
+    c=(bounced.rgb-bounced.w*metal(n,m))*smoothstep(-.01,.22,dot(d,n))*s.y;
+  }
+  textureStore(indirectLight,pix,vec4f(c,occ));
 }
 @compute @workgroup_size(8,8) fn light(@builtin(global_invocation_id) id:vec3u){
   let pix=vec2i(id.xy); let xy=vec2f(pix)+.5;
@@ -205,24 +312,29 @@ fn trace(p:vec2f,z:f32,n:vec3f) -> vec4f {
   }
   let local=textureLoad(coords,pix,0);
   let z=textureLoad(depth,pix,0);
-  var occ=0.;
-  let a=noise(xy)*6.283;
-  var rot=vec2f(cos(a),sin(a));
-  for(var i=0;i<18;i++){
+  let radius=clamp(1.22*v.center.w/v.screen.z,2.,4.);
+  var sum=textureLoad(direct,pix,0);
+  var total=1.;
+  let angle=noise(xy)*6.283185;
+  var rot=vec2f(cos(angle),sin(angle));
+  for(var i=0;i<12;i++){
     rot=spin(rot);
-    let d=(.47+f32(i*i)*.064)*v.center.w/v.screen.z;
-    let delta=round(rot*max(d,1.));
+    let delta=round(rot*radius*sqrt((f32(i)+1.)/12.));
     let q=pix+vec2i(delta);
     if(any(q<vec2i(0))||any(q>=vec2i(v.screen.xy))){continue;}
+    let other=textureLoad(hits,q,0);
+    if(other.w!=hit.w){continue;}
     let e=(z-textureLoad(depth,q,0))*v.eye.w;
-    let u=vec3f(vec2f(delta.x,-delta.y)*v.screen.z,e);
-    let len2=dot(u,u);
-    let cosI=(dot(u,n)-.075*v.center.w)*inverseSqrt(len2+.0001);
-    occ+=max(0.,cosI)/(1.+len2*.0012/(v.center.w*v.center.w));
+    let u=vec3f(vec2f(delta.x,-delta.y)*v.screen.z,e)/v.center.w;
+    let w=smoothstep(.91,.985,dot(norm,other.xyz))*exp2(-.057*dot(u,u)-3.*abs(dot(u,n))-.096*f32(i));
+    sum+=textureLoad(direct,q,0)*w;
+    total+=w;
   }
-  occ=clamp(occ*.105,0.,.94);
-  let bounce=trace(xy,z,n);
-  let c=shade(norm,m,local,uv,occ,bounce);
+  sum/=total;
+  // Screen-space rays miss occluders behind visible surfaces. Apply a
+  // small ambient correction to the unoccluded fraction on metals.
+  let missing=.04*(1.-sum.w)*materials[m].surface.y;
+  let c=shade(norm,m,local,uv,sum.w+missing,vec4f(sum.xyz,0.));
   textureStore(out,pix,vec4f(c,1.));
 }
 `;
@@ -235,8 +347,34 @@ struct Vertex { @builtin(position) p:vec4f, @location(0) uv:vec2f }
   let uv=vec2f(f32((id<<1u)&2u),f32(id&2u));
   return Vertex(vec4f(2.*uv.x-1.,1.-2.*uv.y,0.,1.),uv);
 }
+fn pixel(uv:vec2f) -> vec4f {
+  return textureSampleLevel(source,linear,uv,0.);
+}
 @fragment fn show(v:Vertex) -> @location(0) vec4f {
-  return textureSampleLevel(source,linear,v.uv,0.);
+  return pixel(v.uv);
+}
+fn luma(color:vec4f) -> f32 {
+  return dot(color.rgb,vec3f(.299,.587,.114));
+}
+// Spatial antialiasing only during interaction. Never reuse pixels from
+// a preceding cut. Progressive samples resolve their own subpixel coverage.
+@fragment fn antialias(v:Vertex) -> @location(0) vec4f {
+  let dx=1./vec2f(textureDimensions(source));
+  let uv=v.uv;
+  let center=pixel(uv);
+  let nw=luma(pixel(uv-dx));
+  let ne=luma(pixel(uv+vec2f(dx.x,-dx.y)));
+  let sw=luma(pixel(uv+vec2f(-dx.x,dx.y)));
+  let se=luma(pixel(uv+dx));
+  let lo=min(luma(center),min(min(nw,ne),min(sw,se)));
+  let hi=max(luma(center),max(max(nw,ne),max(sw,se)));
+  if(hi-lo<max(.025,hi*.093)){return center;}
+  let axis=vec2f((sw+se)-(nw+ne),(nw+sw)-(ne+se));
+  let d=dx*clamp(axis/(min(abs(axis.x),abs(axis.y))+.03125*(nw+ne+sw+se)+.01),vec2f(-5.),vec2f(5.));
+  let inner=.5*(pixel(uv-d*.1667)+pixel(uv+d*.1667));
+  let outer=.5*inner+.25*(pixel(uv-d*.5)+pixel(uv+d*.5));
+  let value=luma(outer);
+  return mix(center,select(outer,inner,value<lo||value>hi),.89);
 }
 `;
 
