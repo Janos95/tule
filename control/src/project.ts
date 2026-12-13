@@ -617,8 +617,9 @@ export class Project extends DurableObject<Env> {
 
   /** For a view-only link: the copy being viewed (or `machine`), autosaved now if it runs, and its outputs list.
       Opening the link later uses only this snapshot, not a machine. */
-  async freezeShare(machine?: string): Promise<{ snapshot: string; at: number; outputs: unknown[] } | { error: string; hint?: string }> {
-    const slot = machine && own(this.machines, machine) ? machine : this.viewSlot();
+  async freezeShare(machine?: string): Promise<{ snapshot: string; at: number; outputs: unknown[]; machine: string } | { error: string; hint?: string }> {
+    const slot = machine ? slotOf(machine).id : this.viewSlot();
+    if (slot && !own(this.machines, slot)) return { error: `no copy on machine ${machine}`, hint: "check the project's machines first" };
     if (!slot) return { error: "nothing to share yet", hint: "load the project on a machine (tule up) and build its outputs" };
     let now: number | undefined; // the machine just saved: what it has now (an unchanged save keeps its old id)
     let saved: string | undefined;
@@ -631,7 +632,7 @@ export class Project extends DurableObject<Env> {
     const sid = saved ?? this.machines[slot]?.snapshot;
     if (!sid) return { error: `${slot} has no autosave yet`, hint: "start it once (tule up) so it autosaves" };
     const rec = await this.ctx.storage.get<Snapshot>(`snap:${sid}`);
-    return { snapshot: sid, at: now ?? rec?.at ?? Date.now(), outputs: this.outputs.get(slot) ?? [] };
+    return { snapshot: sid, at: now ?? rec?.at ?? Date.now(), outputs: this.outputs.get(slot) ?? [], machine: slot };
   }
 
   /** For an admin copy: the newest autosave (or `machine`'s), without asking any machine. */

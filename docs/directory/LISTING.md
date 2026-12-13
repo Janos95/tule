@@ -18,13 +18,14 @@ ChatGPT submission, so submit on the domain Tule will keep.
 - **Website / docs:** `<origin>` and `https://github.com/Janos95/tule` (README)
 - **Support:** CONTACT_EMAIL (set it in `control/wrangler.jsonc`), else GitHub issues
 - **Icon:** `tule-icon-512.png` (512×512 PNG, square)
-- **Tools (5), all hints explicit:**
+- **Tools (6), all hints explicit:**
 
   | tool | title | readOnly | destructive | idempotent | openWorld |
   |---|---|---|---|---|---|
   | guide | Read Tule's guide | true | false | true | false |
   | info | Read projects, machines and account | true | false | true | false |
   | project | Create, save or delete a project | false | true | false | false |
+  | share | Manage a view-only project link | false | true | false | true |
   | machine | Start, stop or restore a machine | false | true | false | false |
   | keys | Add or revoke keys | false | true | false | false |
 
@@ -52,7 +53,8 @@ ChatGPT submission, so submit on the domain Tule will keep.
   - create, rename, save and delete projects;
   - start and stop machines: Tule cloud CPUs, GPUs on your RunPod account, or
     your own computer;
-  - list each project's outputs with viewer links, and restore earlier autosaves;
+  - list each project's outputs with viewer links and restore earlier autosaves
+  - with your permission, create, update, preview or revoke a view-only link to a snapshot of outputs, work and inputs
   - manage SSH and API keys for working on the machine.
 
   The modelling itself runs on the machine through the `tule` CLI or SSH,

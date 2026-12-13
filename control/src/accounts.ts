@@ -654,21 +654,19 @@ export class Accounts extends DurableObject<Env> {
 
   // ------------------------------------------------------------ view-only links
 
-  /** A new view-only link for a project (the old one stops working). The token is the link, kept so the owner can copy it again. */
-  shareProject(projectId: string): { token: string; created: number } {
-    const token = `tules_${rand(18)}`;
-    const created = Date.now();
-    this.sql.exec("DELETE FROM shares WHERE project_id = ?", projectId);
-    this.sql.exec("INSERT INTO shares (token, project_id, created) VALUES (?, ?, ?)", token, projectId, created);
-    return { token, created };
+  /** Compare and swap after staging the snapshot in R2. A slow upload
+   * cannot supersede a concurrent update, revocation or owner change. */
+  changeShare(userId: string, project: ProjectRef, expected: string | null, next: { token: string; created: number } | null): boolean {
+    if (this.project(userId, project.name)?.id !== project.id || (this.share(project.id)?.token ?? null) !== expected) return false;
+    if (next) {
+      this.sql.exec("INSERT INTO shares (token, project_id, created) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET token = excluded.token, created = excluded.created",
+        next.token, project.id, next.created);
+    } else this.sql.exec("DELETE FROM shares WHERE project_id = ?", project.id);
+    return true;
   }
 
   share(projectId: string): { token: string; created: number } | null {
     return this.one<{ token: string; created: number }>("SELECT token, created FROM shares WHERE project_id = ?", projectId) ?? null;
-  }
-
-  unshare(projectId: string): boolean {
-    return this.sql.exec("DELETE FROM shares WHERE project_id = ?", projectId).rowsWritten > 0;
   }
 
   /** The project a view-only link opens, while the project exists. */

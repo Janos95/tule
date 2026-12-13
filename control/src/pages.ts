@@ -669,7 +669,7 @@ export function privacyPage(email: string, user?: User | null): Response {
       that provider's own privacy policy.</p>
 
       <h2>View-only links</h2>
-      <p>If you share a project, anyone with the link can see a frozen copy of its outputs until you stop sharing.</p>
+      <p>If you share a project, anyone with the link can view and download a frozen copy of its outputs, work and inputs until you stop sharing.</p>
 
       <h2>How long</h2>
       <ul>

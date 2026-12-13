@@ -40,7 +40,7 @@ Tule does not run or bill for an agent. Users bring their own.
    (root, `pip install`, background processes). Engineering capability lives
    in Python libraries, not in special tool calls, so it composes.
 2. **Shaped like RunPod.** One Tule connector: an MCP server for the control
-   plane (projects, machines, keys, usage), SSH and the `tule` CLI for the
+   plane (projects, sharing, machines, keys, usage), SSH and the `tule` CLI for the
    work, and skills that teach the agent both. One sign-in covers all of it.
 3. **Files are the interface between the work and the viewer.** The viewer
    renders what is in `/workspace/outputs/`, described by plain JSON. It

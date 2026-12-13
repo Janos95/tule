@@ -1688,7 +1688,7 @@ async function share(method) {
   const before = shareState;
   shareMenu(false);
   if (method === "POST") shareLabel(before.shared ? "Updating…" : "Sharing…");
-  const init = method === "POST" ? { method, headers: { "content-type": "application/json" }, body: JSON.stringify({ machine: state.viewing ?? undefined }) } : { method };
+  const init = method === "POST" ? { method, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: before.shared ? "update" : "create", machine: state.viewing ?? undefined }) } : { method };
   const made = auth.api(`/api/projects/${project}/share`, init).then((r) => r.json());
   // the copy is asked for now, within the click, and gets the link once it is made (a browser may refuse a later one)
   const copied = method === "POST" && window.ClipboardItem
@@ -1698,7 +1698,7 @@ async function share(method) {
     const s = await made;
     renderShare(s);
     if (method !== "POST" || !s.shared) return;
-    sendPreview().catch(() => {}); // the picture a posted link shows; the link works without it
+    if (!s.reused) sendPreview().catch(() => {}); // the picture a posted link shows; the link works without it
     if (await copied) shareLabel("Link copied");
     else shareMenu(true); // not copied: the menu's Copy link
   } catch (e) {

@@ -23,7 +23,8 @@
 //   GET  /api/projects/<name>/outputs         the outputs index
 //   WSS  /api/projects/<name>/ssh             one SSH session (`tule proxy`)
 //   WSS  /api/projects/<name>/view            the viewer
-//   GET/POST/DELETE /api/projects/<name>/share  a view-only link to a frozen autosave (POST replaces it)
+//   GET/POST/DELETE /api/projects/<name>/share  frozen viewer link. POST {action:"create"} reuses it. "update" replaces it.
+//   PUT /api/projects/<name>/share/preview  the link's PNG (up to 2 MB)
 //   GET  /api/share/<token>[/file?path=|/mesh?hash=]  what a link shows: the outputs list, a file, a cached mesh (no sign-in)
 //   GET/POST /api/keys/ssh, DELETE /api/keys/ssh/<id>; GET/POST /api/keys/api, DELETE /api/keys/api/<id>
 //   POST /api/device/code, /api/device/token  `tule login` (device code; no auth)
@@ -41,6 +42,7 @@ import { Accounts, SUPPORT_COPY_DAYS, SUPPORT_ID, type ProjectRef, type User } f
 import { accounts, authorize, authRoutes, deviceApi, devicePage, role, loginUrl, sameOrigin, SESSION_COOKIE, setCookie, track, who } from "./auth";
 import { devMode, devRoutes, RELOAD_SCRIPT } from "./dev";
 import { mcp } from "./mcp";
+import { blobKey, manageShare, MAX_PREVIEW, previewKey, shareKey, viewable, type Manifest } from "./share";
 import { SKILLS } from "./skills.gen";
 import * as ops from "./ops";
 import { adminPage, landing, page, privacyPage, projectsPage, startPage, termsPage, settingsPage, type Example, type MachinesData, type MachineRow, type ProjectRow } from "./pages";
@@ -80,7 +82,6 @@ async function body(req: Request): Promise<Record<string, unknown>> {
   }
 }
 
-const blobKey = (id: string, h: string) => `projects/${id}/blobs/${h}`;
 
 // ------------------------------------------------------------ chunks and snapshots
 
@@ -118,7 +119,6 @@ async function blobs(req: Request, env: Env, id: string, rest: string[], machine
 
 // ------------------------------------------------------------ view-only links
 
-type Manifest = { files?: Record<string, { h: string[]; s: number }> };
 /** SHOWCASE (wrangler.jsonc vars): JSON [{token, title, text}], examples for newcomers on the projects page. */
 function showcase(env: Env): Example[] {
   try {
@@ -127,23 +127,6 @@ function showcase(env: Env): Example[] {
   } catch {
     return [];
   }
-}
-
-const shareKey = (id: string, token: string) => `projects/${id}/shares/${token}.json`;
-const previewKey = (id: string, token: string) => `projects/${id}/shares/${token}.png`;
-const MAX_PREVIEW = 2 << 20;
-
-/** What a view-only link may read: the files the viewer lists (outputs/, inputs/, work/), not sources or settings. */
-const viewable = (p: unknown): p is string =>
-  typeof p === "string" && /^(outputs|inputs|work)\//.test(p) && !p.split("/").some((s) => s === ".." || s === "." || s === "");
-
-/** The outputs list as frozen for a link: only files that are in its snapshot. */
-function frozen(outputs: unknown[], man: Manifest): unknown[] {
-  const has = (f: { path?: string }) => !!f?.path && !!man.files?.[f.path];
-  return (outputs as { files?: { path?: string }[]; meta?: { framesFile?: { path?: string } } }[])
-    // not the build's log, error or script: a traceback quotes sources, which a link does not show
-    .map((o) => ({ ...o, files: (o.files ?? []).filter(has), building: undefined, build: (o as { build?: { state?: string } }).build?.state === "failed" ? { state: "failed" } : undefined }))
-    .filter((o) => o.files.length || (o.meta?.framesFile && has(o.meta.framesFile)));
 }
 
 const manifests = new Map<string, Manifest>(); // a snapshot never changes: a few kept per isolate
@@ -190,12 +173,13 @@ async function shareRoute(req: Request, env: Env, token: string, what: string, u
   }
   const rel = url.searchParams.get("path");
   if (!viewable(rel)) return error("a view-only link reads files under outputs/, inputs/ and work/", 403);
-  let man = manifests.get(s.snapshot);
+  const manifestKey = snapshotKey(p.id, s.snapshot);
+  let man = manifests.get(manifestKey);
   if (!man) {
-    man = (await (await env.WORKSPACES.get(snapshotKey(p.id, s.snapshot)))?.json()) as Manifest | undefined;
+    man = (await (await env.WORKSPACES.get(manifestKey))?.json()) as Manifest | undefined;
     if (!man) return error("the link's snapshot is gone", 404, "ask for a new link");
     if (manifests.size > 20) manifests.delete(manifests.keys().next().value!);
-    manifests.set(s.snapshot, man);
+    manifests.set(manifestKey, man);
   }
   const f = man.files?.[rel];
   if (!f) return error(`${rel} is not in this link's snapshot`, 404);
@@ -585,40 +569,25 @@ async function userApi(req: Request, env: Env, url: URL, user: User, origin: str
   const ws = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
   if (what === "ssh" || what === "view") return ws ? project.fetch(req) : error("expected a WebSocket", 426);
   if (what === "share") {
-    // a view-only link to this copy as it is now: GET says whether there is one, POST makes a new one
-    // (the old one stops working), DELETE ends it. Opening it reads the frozen snapshot, never a machine.
-    const link = (s: { token: string; created: number } | null) => ({ shared: !!s, ...(s ? { url: `${origin}/s/${s.token}`, created: s.created } : {}) });
-    if (req.method === "GET") return json(link(await a.share(ref.id)));
-    if (user.guest) return error("guests cannot share projects", 403, "sign in to share");
-    if (user.id === SUPPORT_ID) return error("the support account cannot share: its projects are copies of users' work", 403);
-    const old = await a.share(ref.id);
-    const drop = async () => old && (await env.WORKSPACES.delete([shareKey(ref.id, old.token), previewKey(ref.id, old.token)]));
+    if (rest.length > 1 || (rest.length && rest[0] !== "preview")) return error("unknown sharing action", 404);
     if (rest[0] === "preview") {
-      // the picture a posted link shows (the viewer sends its 3D view when the link is made)
       if (req.method !== "PUT") return error("use PUT with a PNG", 405);
-      if (!old) return error("this project has no link to preview", 404, "share it first");
-      const png = await req.arrayBuffer();
-      const magic = new Uint8Array(png.slice(0, 8));
-      if (png.byteLength > MAX_PREVIEW || ![137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => magic[i] === b))
-        return error(`expected a PNG of at most ${MAX_PREVIEW >> 20} MB`, 400);
-      await env.WORKSPACES.put(previewKey(ref.id, old.token), png, { httpMetadata: { contentType: "image/png" } });
-      return json({ preview: `${origin}/api/share/${old.token}/preview.png` });
+      if (Number(req.headers.get("content-length")) > MAX_PREVIEW) return error("expected a PNG of at most 2 MB", 400);
+      const r = await manageShare(env, user, ref, "preview", { png: await req.arrayBuffer() });
+      return json(r.data, r.status);
     }
-    if (req.method === "DELETE") return (await drop(), await a.unshare(ref.id), json(link(null)));
-    if (req.method !== "POST") return error("use GET, POST or DELETE", 405);
-    const b = await body(req);
-    const f = await project.freezeShare(typeof b.machine === "string" ? b.machine : undefined);
-    if ("error" in f) return reply(f);
-    const man = (await (await env.WORKSPACES.get(snapshotKey(ref.id, f.snapshot)))?.json()) as Manifest | undefined;
-    if (!man) return error("the autosave for the link is missing", 500, "try again");
-    await drop();
-    const s = await a.shareProject(ref.id);
-    const outputs = frozen(f.outputs, man);
-    await env.WORKSPACES.put(shareKey(ref.id, s.token), JSON.stringify({ project: ref.name, snapshot: f.snapshot, at: f.at, outputs }));
-    // the machine meshes the link's models now (in the background), so visitors do not wait for their browser to
-    const files = (outputs as { files?: { path?: string; hash?: string }[] }[]).flatMap((o) => o.files ?? []);
-    await project.warmMeshes(typeof b.machine === "string" ? b.machine : undefined, files.filter((x) => x.path && x.hash) as { path: string; hash: string }[]);
-    return json(link(s));
+    if (!["GET", "POST", "DELETE"].includes(req.method)) return error("use GET, POST or DELETE", 405);
+    let b: Record<string, unknown> = {};
+    if (req.method === "POST" && req.body) {
+      const data = await req.json().catch(() => null);
+      if (!data || Array.isArray(data) || typeof data !== "object" || Object.keys(data).some(k => !["machine", "action"].includes(k)))
+        return error("expected a JSON object with optional action and machine", 400);
+      b = data as Record<string, unknown>;
+    }
+    const action = req.method === "GET" ? "status" : req.method === "DELETE" ? "revoke" : Object.hasOwn(b, "action") ? b.action : "publish";
+    if (req.method === "POST" && action !== "publish" && action !== "create" && action !== "update") return error("use create or update", 400);
+    const r = await manageShare(env, user, ref, action, { machine: b.machine });
+    return json(r.data, r.status);
   }
   if (what === "snapshots") return snapshotsRoute(req, env, ref.id, rest, "", url);
   if (what === "blobs") return blobs(req, env, ref.id, rest, false);
@@ -634,7 +603,7 @@ async function userApi(req: Request, env: Env, url: URL, user: User, origin: str
   if (what === "snapshot") return reply(await project.command({ t: "snapshot", reason: "manual" }, machine));
   if (what === "restore") return reply(await project.command({ t: "restore", id: String(b.id ?? "") }, machine));
   if (what === "save") return reply(await project.command({ t: "save", message: String(b.message ?? "") }, machine));
-  return error(`unknown action ${JSON.stringify(what)}`, 404, "use up, down, forget, join, rename, snapshot, restore, save, snapshots, outputs, ssh, view");
+  return error(`unknown action ${JSON.stringify(what)}`, 404, "use up, down, forget, join, rename, snapshot, restore, save, share, snapshots, outputs, ssh, view");
 }
 
 // ------------------------------------------------------------ pages
@@ -808,6 +777,7 @@ async function route(req: Request, env: Env): Promise<Response> {
       'tule open -p "$project" --print',
       "```",
       "The user approves the first sign-in in their browser. If the installer reports a different CLI path, add that directory to PATH. Only report a successful build after seeing the result.",
+      "The owner link requires sign-in. Check for a view-only link with MCP `info(what=\"share\", project=\"mounting-plate\")` or `tule share -p mounting-plate --status`. Only if the user requests publication, use MCP `share(action=\"create\", project=\"mounting-plate\")` or `tule share -p mounting-plate`. Anyone with the link can view and download the frozen outputs/, work/ and inputs/ folders. Check them first.",
     ].join("\n");
     return new Response([guide, SKILLS.modeling, SKILLS.outputs].join("\n\n"), { headers: { "Content-Type": "text/markdown; charset=utf-8" } });
   }
@@ -1001,6 +971,11 @@ export default {
     const u = new URL(req.url);
     if (OLD_HOSTS.includes(u.hostname) && (req.method === "GET" || req.method === "HEAD") && !req.headers.has("Upgrade") && !STAYS.test(u.pathname))
       return Promise.resolve(new Response(null, { status: 301, headers: { Location: `${env.PUBLIC_URL}${u.pathname}${u.search}` } }));
+    // Existing clients can still use their configured Tule alias. Validate
+    // the same canonical /mcp resource as the primary domain, with no
+    // client redirect and without accepting arbitrary hostnames.
+    if (OLD_HOSTS.includes(u.hostname) && u.pathname === "/mcp" && u.origin !== env.PUBLIC_URL)
+      req = new Request(env.PUBLIC_URL + "/mcp" + u.search, req);
     return oauth(env).fetch(req, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

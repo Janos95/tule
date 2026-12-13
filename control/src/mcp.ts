@@ -1,6 +1,6 @@
 // The hosted MCP server at /mcp (Streamable HTTP, JSON responses, stateless),
-// for the control plane only, in five tools: guide(topic) with the agent
-// instructions (skills/*.md), info (every read), project, machine and keys. The work itself
+// for the control plane only, in six tools: guide(topic) with the agent
+// instructions (skills/*.md), info (every read), project, share, machine and keys. The work itself
 // happens over SSH with the tule CLI, never through these tools.
 //
 // Auth: OAuth through this site (the client signs the user in with Google
@@ -9,15 +9,16 @@
 import type { User } from "./accounts";
 import { accounts } from "./auth";
 import * as ops from "./ops";
+import { manageShare } from "./share";
 import { gpuCatalog } from "./runpod";
 import { SKILLS } from "./skills.gen";
 
 const MODERN = "2026-07-28";
 const LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const META_VERSION = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "tule", title: "Tule", version: "0.1.0" };
+const SERVER_INFO = { name: "tule", title: "Tule", version: "0.2.0" };
 
-export const INSTRUCTIONS = `Tule runs the user's engineering projects on machines: Linux with OpenCascade, the \`tule\` Python modeling API (immutable shapes, tags that survive operations) and topology optimization. These tools manage the control plane only: info reads everything (projects, a project's machines, outputs, autosaves, how to connect, the user's computers and GPUs, keys); project, machine and keys change things. Machines: cpu-1 = 1 vCPU/6 GiB, cpu-2, cpu-4; GPUs on the user's RunPod account; the user's own computers. A project can be loaded on several machines at once, each with its own copy of /workspace. The work happens on a machine over SSH with the tule CLI (info what=connect says how): src/<name>.py makes /workspace/outputs/<name>/ and \`tule build\` runs the scripts whose inputs changed (nothing runs by itself). The user watches outputs live in the viewer (STEP/STL in 3D, tables, Vega-Lite charts, Markdown); check them with \`tule screenshot\`. Each copy is autosaved continuously; \`tule save\` (or project action=save) commits it to the project's git history and merges what other machines saved. Nothing outside /workspace persists. Read guide("index") first, then the topic you need. Ask the user before anything that costs them money (GPU machines on their RunPod account) or cannot be undone (deleting a project, forgetting a machine's copy).`;
+export const INSTRUCTIONS = `Tule runs the user's engineering projects on machines: Linux with OpenCascade, the \`tule\` Python modeling API (immutable shapes, tags that survive operations) and topology optimization. These tools manage the control plane only: info reads everything (projects, a project's machines, outputs, existing share links, autosaves, how to connect, the user's computers and GPUs, keys); project, share, machine and keys change things. Use info what=share to retrieve a link. Only publish with the user’s permission. The share tool makes a frozen copy of outputs/, work/ and inputs/ accessible to anyone with the link. Machines: cpu-1 = 1 vCPU/6 GiB, cpu-2, cpu-4; GPUs on the user's RunPod account; the user's own computers. A project can be loaded on several machines at once, each with its own copy of /workspace. The work happens on a machine over SSH with the tule CLI (info what=connect says how): src/<name>.py makes /workspace/outputs/<name>/ and \`tule build\` runs the scripts whose inputs changed (nothing runs by itself). The user watches outputs live in the viewer (STEP/STL in 3D, tables, Vega-Lite charts, Markdown); check them with \`tule screenshot\`. Each copy is autosaved continuously; \`tule save\` (or project action=save) commits it to the project's git history and merges what other machines saved. Nothing outside /workspace persists. Read guide("index") first, then the topic you need. Ask the user before anything that costs them money (GPU machines on their RunPod account) or cannot be undone (deleting a project, forgetting a machine's copy).`;
 
 type Tool = { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> };
 const str = (description: string) => ({ type: "string", description });
@@ -29,7 +30,8 @@ const MACHINE_ID = str("which machine's copy (cloud, gpu-<type>, a computer's na
 const hints = (title: string, readOnly: boolean, destructive: boolean, idempotent: boolean) =>
   ({ title, readOnlyHint: readOnly, destructiveHint: destructive, idempotentHint: idempotent, openWorldHint: false });
 
-const INFO = ["projects", "project", "outputs", "snapshots", "connect", "resources", "keys"] as const;
+const INFO = ["projects", "project", "outputs", "share", "snapshots", "connect", "resources", "keys"] as const;
+const SHARE_ACTIONS = ["create", "update", "preview", "revoke"] as const;
 const PROJECT_ACTIONS = ["create", "rename", "delete", "save", "join"] as const;
 const MACHINE_ACTIONS = ["start", "stop", "forget", "snapshot", "restore"] as const;
 const KEY_ACTIONS = ["add_ssh", "remove_ssh", "create_api", "revoke_api"] as const;
@@ -47,6 +49,7 @@ export const TOOLS: Tool[] = [
       "Read anything; changes nothing. what=",
       "projects (default): the user's projects with machine state and viewer links.",
       "project: one project's machines (state, size, unsaved work, timings, SSH sessions) and its latest save.",
+      "share: check for an existing view-only link and get its URL without publishing anything. Use the share tool to create or change it.",
       "outputs: what the viewer shows (outputs/, work/, inputs/ with files and viewer links); a stale output says why, a failed one has its error and log.",
       "snapshots: autosaves of /workspace, newest first (limit, machine).",
       "connect: how to work on the project's machine: one command that installs the tule CLI and signs it in (no user step), then SSH; the viewer link.",
@@ -81,6 +84,23 @@ export const TOOLS: Tool[] = [
       machine: MACHINE_ID,
     }, ["action"]),
     annotations: hints("Create, save or delete a project", false, true, false),
+  },
+  {
+    name: "share",
+    description: [
+      "Manage a project’s view-only link with the user’s permission. Anyone with the link can view and download a frozen snapshot of outputs/, work/ and inputs/. Source code outside those folders and account settings stay private. For a read-only lookup use info what=share.",
+      "create returns the current link if one exists, otherwise it publishes the selected machine’s snapshot.",
+      "update publishes a fresh snapshot with a NEW URL and immediately invalidates the old URL and its preview.",
+      "preview sets the link card image to a PNG already in the shared snapshot (path required).",
+      "revoke disables the public link. Guests and the support account cannot publish.",
+    ].join(" "),
+    inputSchema: obj({
+      project: PROJECT,
+      action: choice([...SHARE_ACTIONS], "what to do"),
+      machine: str("create or update only. Machine id for the snapshot, e.g. cloud. Defaults to the copy the viewer opens."),
+      path: str("preview only. A path such as work/render/preview.png in the frozen copy, at most 2 MB. Prefer 1200 × 630."),
+    }, ["project", "action"]),
+    annotations: { ...hints("Manage a view-only project link", false, true, false), openWorldHint: true },
   },
   {
     name: "machine",
@@ -141,7 +161,7 @@ async function startAndWait(env: Env, user: User, a: Record<string, unknown>, or
 async function info(env: Env, user: User, a: Record<string, unknown>, origin: string): Promise<ops.Result> {
   const acc = accounts(env);
   const what = String(a.what ?? "projects");
-  if (["project", "outputs", "snapshots", "connect"].includes(what)) {
+  if (["project", "outputs", "share", "snapshots", "connect"].includes(what)) {
     const bad = need(a, `info what=${what}`, "project");
     if (bad) return bad;
   }
@@ -149,6 +169,11 @@ async function info(env: Env, user: User, a: Record<string, unknown>, origin: st
     case "projects": return ops.listProjects(env, user, origin);
     case "project": return ops.status(env, user, a.project, origin);
     case "outputs": return ops.outputs(env, user, a.project, origin);
+    case "share": {
+      const ref = await ops.resolve(env, user, a.project);
+      if (!ops.isRef(ref)) return ref;
+      return (await manageShare(env, user, ref, "status")).data;
+    }
     case "snapshots": return ops.snapshots(env, user, a.project, Number(a.limit ?? 20), a.machine);
     case "connect": {
       const p = await ops.resolve(env, user, a.project);
@@ -177,6 +202,18 @@ async function call(env: Env, user: User, name: string, a: Record<string, unknow
       return SKILLS[topic] ?? `No topic ${JSON.stringify(topic)}. Topics: ${Object.keys(SKILLS).join(", ")}`;
     }
     case "info": return info(env, user, a, origin);
+    case "share": {
+      if (!SHARE_ACTIONS.some(action => action === a.action)) return { error: `share needs action = ${SHARE_ACTIONS.join(", ")}` };
+      if (Object.keys(a).some(k => !["project", "action", "machine", "path"].includes(k)))
+        return { error: "unexpected sharing option", hint: "the link covers the entire viewer, including work/ and inputs/" };
+      const missing = need(a, "share", "project", ...(act === "preview" ? ["path"] : []));
+      if (missing) return missing;
+      if (act !== "preview" && a.path !== undefined) return { error: "path is for preview only. Sharing publishes the entire viewer." };
+      if (act !== "create" && act !== "update" && a.machine !== undefined) return { error: "machine is for create and update only" };
+      const ref = await ops.resolve(env, user, a.project);
+      if (!ops.isRef(ref)) return ref;
+      return (await manageShare(env, user, ref, act, { machine: a.machine, path: a.path })).data;
+    }
     case "project":
       switch (act) {
         case "create": return need(a, "create", "name") ?? ops.createProject(env, user, a.name, origin);
