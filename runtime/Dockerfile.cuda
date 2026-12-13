@@ -16,6 +16,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 COPY fidget-py /src/fidget-py
 RUN cd /src/fidget-py && PATH=/root/.cargo/bin:$PATH maturin build --release --locked -o /wheels
 
+# meshoptimizer is an optional codec for geometry replays. Build for both
+# machine architectures and the older of the two target C libraries.
+FROM python:3.13-slim-bookworm AS meshopt
+RUN apt-get update && apt-get install -y --no-install-recommends g++ \
+ && pip wheel --no-cache-dir --no-deps --wheel-dir /wheels meshoptimizer==0.2.30a0
+
 FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -58,6 +64,9 @@ RUN pip install --no-cache-dir cadquery-ocp==8.0.1.1.0 numpy scipy scikit-image 
 # tule.sdf's Fidget bindings, from the stage above
 RUN --mount=from=fidget,source=/wheels,target=/tmp/wheels pip install --no-cache-dir /tmp/wheels/*.whl \
  && python -c 'import tule_fidget'
+RUN --mount=from=meshopt,source=/wheels,target=/tmp/wheels \
+    pip install --no-cache-dir --no-deps /tmp/wheels/*.whl \
+ && python -c 'import meshoptimizer'
 # Prebuilt Genau (abi3). Install only the wheel for the target machine.
 RUN --mount=type=bind,source=runtime/wheels,target=/tmp/genau \
     pip install --no-cache-dir --no-deps --no-index --find-links /tmp/genau genau==0.1.1 \

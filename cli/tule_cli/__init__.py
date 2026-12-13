@@ -121,7 +121,7 @@ def project_of(args, cfg) -> str:
 
 
 def api(method: str, path: str, body: dict | bytes | None = None, timeout: float = 60,
-        *, credentials: dict | None = None) -> dict:
+        *, credentials: dict | None = None, binary_limit: int | None = None) -> dict | bytes:
     """One call to the control plane. ``timeout``: the server waits up to 10 minutes for a machine to snapshot
     or restore, so those calls pass a longer one."""
     url, token = need(credentials if credentials is not None else load())
@@ -134,6 +134,11 @@ def api(method: str, path: str, body: dict | bytes | None = None, timeout: float
     })
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
+            if binary_limit is not None:
+                data = r.read(binary_limit+1)
+                if len(data) > binary_limit:
+                    raise CliError(f"{method} {path}: response exceeds {binary_limit} bytes")
+                return data
             return json.load(r)
     except urllib.error.HTTPError as e:
         try:

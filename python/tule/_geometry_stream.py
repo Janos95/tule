@@ -70,8 +70,8 @@ class Pack:
     """Low-level writer for explicit, partitioned triangle lifetimes and rigid tracks.
 
     Consecutive calls to spans() may cover disjoint tiles of the same body.
-    Precomputed jobs can feed these independently, bounded by the size of one
-    input tile and one output packet. Positions are float32 in object space.
+    Precomputed jobs can feed these independently. The writer holds one input
+    tile and a bounded batch of packets. Positions are float32 in object space.
     """
     def __init__(self, directory, frames, fps=60, *, window=240, codec="raw"):
         if not isinstance(frames, int) or not 1 <= frames <= 10_000_000:
@@ -131,21 +131,31 @@ class Pack:
         return index
 
     def _flush(self, key, final=False):
-        body, lo, hi = key
+        body = key[0]
         path = self._queues[key]
         if not path.exists():
             return
-        if not final and path.stat().st_size < MAX_FACES*FACE.itemsize:
+        # Several independently submitted tiles may each span many minutes.
+        # Bin consecutive packets by birth, retaining locality within each
+        # window. This spreads transfers across playback without buffering a
+        # whole simulation or changing the order of corners within any face.
+        batch = 4 * MAX_FACES
+        if not final and path.stat().st_size < batch * FACE.itemsize:
             return
         with path.open("rb") as f:
             while True:
-                a = np.fromfile(f, dtype=FACE, count=MAX_FACES)
+                a = np.fromfile(f, dtype=FACE, count=batch)
                 if not len(a):
                     break
-                data, _ = _geometry(body, a, self.codec)
-                index = self._put(data)
-                for j in range(lo, hi):
-                    self._blocks[j].append(index)
+                order = np.argsort(a["time"][:, 0] // self.window, kind="stable") if len(a)>MAX_FACES else None
+                for i in range(0, len(a), MAX_FACES):
+                    part = a if order is None else a[order[i:i+MAX_FACES]]
+                    data, _ = _geometry(body, part, self.codec)
+                    index = self._put(data)
+                    lo = int(part["time"][:, 0].min()) // self.window
+                    hi = (int(part["time"][:, 1].max())-1) // self.window
+                    for j in range(lo, hi+1):
+                        self._blocks[j].append(index)
         path.unlink()
 
     def spans(self, body, birth, death, positions, normals, material=0):
@@ -182,7 +192,10 @@ class Pack:
         lo = a.astype(np.int64)//self.window
         last = (b.astype(np.int64)-1)//self.window
         stride = 1 << np.maximum(0, np.frexp(last-lo+1)[1].astype(np.int64)-2)
-        left = lo//stride*stride
+        # Keep the first window independent. Otherwise a long-lived face
+        # born minutes later can inflate the initial download dramatically.
+        start_stride = np.minimum(stride, 1 << np.maximum(0, np.frexp(lo)[1].astype(np.int64)-1))
+        left = lo//start_stride*start_stride
         right = np.minimum((last//stride+1)*stride, len(self._blocks))
         width = len(self._blocks)+1
         group = left*width+right

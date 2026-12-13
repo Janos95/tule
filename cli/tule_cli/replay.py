@@ -45,6 +45,24 @@ def _read(file, size=None):
     return data
 
 
+def machine_reader():
+    """Read immutable packets with the current machine's project credentials."""
+    from types import SimpleNamespace
+    from . import api
+    from .gitremote import MACHINE
+    if not os.path.isfile(MACHINE):
+        raise ValueError("open this archive on a Tule machine or supply fetch=")
+    project, credentials = _project(SimpleNamespace(project=None))
+
+    def fetch(archive, i):
+        if not re.fullmatch("[a-f0-9]{64}", archive) or type(i) is not int or not 0 <= i < 100_000:
+            raise CliError("invalid replay packet reference")
+        return api("GET", f"/api/projects/{project}/replays/{archive}/{i}",
+                   timeout=120, credentials=credentials, binary_limit=_MAX)
+
+    return fetch
+
+
 def push(args):
     try:
         _push(args)

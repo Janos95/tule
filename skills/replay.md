@@ -74,3 +74,23 @@ Use `tule replay push recording -o lib/recording.json` on the project machine, o
 Keep the JSON in the same project's `lib/`. In `src/study.py`, use `from tule import replay` and `replay.attach("study", "lib/recording.json", title="Study")`. Run `tule build study`. Save the descriptor and generation script. Use a scratch folder outside the workspace for large intermediate files. Removing the project removes its archives. Re-upload for another project.
 
 Share only with permission. A frozen link exposes the published geometry. Use share update to replace it.
+
+## Inspect one frame
+
+Run `tule screenshot --output bore --frame 15 -o /tmp/feed.png` to check a pose from the machine. The CLI draws a technical view of the visible meshes. The Studio lighting and ray refinement run in the browser. The viewer and screenshots count from 1. Use `--frame -1` for the last frame.
+
+```python
+from tule import replay
+
+sample = replay.read_frame("outputs/bore", 15)
+print(sample.number, sample.count, sample.fps)
+for part in sample.parts:
+    print(part.name, part.material["name"], len(part.indices))
+    print(part.positions.min(axis=0), part.positions.max(axis=0))
+```
+
+The reader opens only the requested window. Each visible body and material pair supplies world-space `positions`, per-vertex `normals`, triangle `indices` and the original 4×4 local-to-world `placement`. Vertices may be split at creases and packet boundaries. These display meshes are useful for inspection. Keep the solids and operation history for further Boolean work.
+
+Small recordings can be read offline. On the project machine attached recordings use that machine's existing access. A custom reader can pass `fetch(archive, packet_number)` returning the compressed bytes. Tule machines include meshoptimizer for the optional compact codec.
+
+The player commits an entire window's geometry and placements together. A seek opens the matching window directly. During playback it starts fetching the next window, reusing packets shared by both. Long-lived surfaces have separate start groups so the first window can open without later edits. To estimate transfer sizes use the `blocks`, `motion` and `sizes` arrays returned by `Pack.finish()`. Each window needs the packet numbers in its block and, if nonnegative, its motion packet. Count only newly needed numbers for continuous playback.

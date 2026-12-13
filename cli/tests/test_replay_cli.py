@@ -45,3 +45,37 @@ def test_push(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         tule_cli.main(args)
     assert calls.count("PUT") == 1
+
+
+def test_machine_reads_only_its_archive(tmp_path, monkeypatch):
+    from tule_cli.replay import machine_reader
+    credentials = tmp_path/"machine.json"
+    monkeypatch.setattr("tule_cli.gitremote.MACHINE", str(credentials))
+    with pytest.raises(ValueError, match="on a Tule machine"):
+        machine_reader()
+    credentials.write_text(json.dumps({"project": "p_1234abcd", "token": "machine"}))
+    seen = []
+
+    def get(method, url, **kwargs):
+        assert method == "GET" and kwargs["binary_limit"] == 12 << 20
+        assert kwargs["credentials"]["token"] == "machine"
+        seen.append(url)
+        return b"packet"
+
+    monkeypatch.setattr(tule_cli, "api", get)
+    fetch = machine_reader()
+    assert fetch("0"*64, 3) == b"packet"
+    with pytest.raises(tule_cli.CliError):
+        fetch("../anything", 3)
+    assert seen == ["/api/projects/p_1234abcd/replays/"+"0"*64+"/3"]
+
+
+def test_replay_screenshot(tmp_path, monkeypatch):
+    from tule import outputs, box
+    monkeypatch.setenv("TULE_OUTPUTS", str(tmp_path))
+    with outputs.replay("motion", window=2) as movie:
+        movie.add(box(1))
+        movie.add(box(3))
+    path = tmp_path/"frame.png"
+    tule_cli.main(["screenshot", str(tmp_path/"motion"), "--frame", "1", "-o", str(path)])
+    assert path.read_bytes().startswith(b"\x89PNG")

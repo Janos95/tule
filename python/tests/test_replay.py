@@ -135,3 +135,69 @@ def test_precomputed_intervals(tmp_path):
     _, pages, counts = inspect(tmp_path)
     assert sum(len(life) for _, _, life in pages) == 2
     assert counts.sum() == 888 and counts[200,0] == 2
+
+
+def test_first_window_and_packet_ranges_do_not_prefetch_later_faces(tmp_path, monkeypatch):
+    from tule import _geometry_stream
+    monkeypatch.setattr(_geometry_stream, "MAX_FACES", 2)
+    pack = replay.Pack(tmp_path, frames=960, window=10)
+    a = pack.body("layer")
+    pack.material("copper")
+    p = np.eye(3)[None]
+    births = [0, 15, 140, 80, 130, 100, 143, 85, 131, 107]
+    for t in births:
+        pack.spans(a, t, 893, p, p)
+    pack.finish()
+    meta, pages, counts = inspect(tmp_path)
+    assert len(meta["blocks"][0]) == 1
+    assert sum(len(pages[i][2]) for i in meta["blocks"][0]) == 1
+    for i, (_, _, life) in enumerate(pages):
+        assert len(life) <= 2
+        expected = range(int(life[:, 0].min())//10, 90)
+        assert [j for j, ids in enumerate(meta["blocks"]) if i in ids] == list(expected)
+    assert counts[:, 0].sum() == sum(893-t for t in births)
+
+
+def test_read_frame_is_random_access_and_uses_only_matching_placements(tmp_path):
+    pack = replay.Pack(tmp_path, frames=10, window=4)
+    a = pack.body("stock")
+    b = pack.body("cutter")
+    pack.material("steel")
+    pack.material("gold")
+    p = np.eye(3)[None]
+    n = np.broadcast_to([1, 1, 0], p.shape)
+    pack.spans(a, 0, 5, p, n)
+    pack.spans(a, 5, 10, p+7, n)
+    pack.spans(b, 0, 10, p, n, 1)
+    poses = np.zeros((10, 3, 4), np.float32)
+    poses[4:6, :, :3] = np.diag([2, 1, 1])
+    poses[4:6, 0, 3] = [12, 14]
+    pack.track(b, poses)
+    meta = pack.finish(ground=-4)
+    old = replay.read_frame(tmp_path, 5)
+    assert old.number == 5 and old.ground == -4
+    assert [v.name for v in old.parts] == ["stock", "cutter"]
+    assert old.parts[1].material["name"] == "gold"
+    assert old.parts[1].positions[:, 0].max() == 14
+    np.testing.assert_allclose(old.parts[1].normals[0], [1/np.sqrt(5), 2/np.sqrt(5), 0], rtol=1e-6)
+    assert len(replay.read_frame(tmp_path, 1).parts) == len(replay.read_frame(tmp_path, -1).parts) == 1
+    with pytest.raises(ValueError, match="frames 1 to 10"):
+        replay.read_frame(tmp_path, 0)
+    packets = {i: (tmp_path/f"p{i:06d}.tgd").read_bytes() for i in range(len(meta["sizes"]))}
+    for f in tmp_path.glob("*.tgd"):
+        f.unlink()
+    (tmp_path/"output.json").write_text(json.dumps({"archive": "a"*64}))
+    seen = []
+
+    def fetch(archive, i):
+        assert archive == "a"*64
+        seen.append(i)
+        return packets[i]
+
+    new = replay.read_frame(tmp_path, -5, fetch=fetch)
+    assert sorted(seen) == sorted(meta["blocks"][1]+[meta["motion"][1]])
+    assert new.parts[1].positions[:, 0].max() == 16
+    assert new.parts[0].positions.min() == 7
+    assert old.parts[0].positions.min() == 0
+    with pytest.raises(ValueError, match="length mismatch"):
+        replay.read_frame(tmp_path, 5, fetch=lambda *args: b"x")

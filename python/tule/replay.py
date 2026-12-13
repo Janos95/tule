@@ -18,6 +18,7 @@ import numpy as np
 
 from . import genau, outputs
 from ._geometry_stream import MAX_PACKET, Pack, _write
+from ._replay_frame import Frame, FramePart, read_frame  # noqa: F401
 
 _IDENTITY = np.eye(4, dtype="<f4")[:3]
 _EMPTY = object()

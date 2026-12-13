@@ -588,6 +588,18 @@ def scene(target: str, frame: int | None = None, field: str | None = None):
                 drawn[0] += sum(len(p.indices) for p in ps)
             parts += _placed(ps, e.get("transform"))
         caption = f"{folder} (assembly, {len(parts) + placed:,} parts)"
+    elif kind == "replay":
+        _need_tule()
+        from tule.replay import read_frame
+        from .render import Part
+        try:
+            decoded = read_frame(target, -1 if frame is None else frame)
+            parts = [Part(p.name, p.positions, p.normals, p.indices, np.zeros(len(p.indices), np.int32),
+                          _rgb(p.material["color"]), material=(p.material["metal"], p.material["roughness"]))
+                     for p in decoded.parts]
+        except (OSError, ValueError, KeyError) as e:
+            raise CliError(f"{folder}: {e}") from None
+        caption = f"{folder} (replay, frame {decoded.number} / {decoded.count})"
     elif kind == "sequence":
         frames = meta.get("frames") or []
         if not frames:
@@ -673,7 +685,7 @@ def scene(target: str, frame: int | None = None, field: str | None = None):
             parts = [p for f in files for p in to_parts(os.path.join(target, f))]
             caption = folder if len(files) > 1 else f"{folder}/{files[0]}"
     else:
-        raise CliError(f"{jpath}: unknown kind {kind!r} (part, assembly, sequence, overlay)")
+        raise CliError(f"{jpath}: unknown kind {kind!r} (part, assembly, sequence, replay, overlay)")
     if meta and meta.get("title"):
         caption = f"{meta['title']}: {caption}"
     return parts, overlay, caption
@@ -1494,7 +1506,7 @@ def add_commands(add):
                     "or {\"defaults\": {...}, \"cameras\": [...]}; keys as the options (distance, target [x, y, z], fov, fit, "
                     "cam, size, hide, edges, labels, view); -o/cameras.json lists each camera as numbers and the parts in view")
     sp.add_argument("--jobs", type=int, help="with --cameras: pictures drawn at once (default on Linux: the cores, up to 4)")
-    sp.add_argument("--frame", type=int, help="a sequence's frame, from 1 as in the viewer (default: the last; -2 the one before); a PDF's page")
+    sp.add_argument("--frame", type=int, help="sequence or replay frame, from 1 as in the viewer (default last, -2 previous), or PDF page")
     sp.add_argument("--page", type=int, dest="frame", help="a PDF's page, from 1 (a datasheet's drawing)")
     sp.add_argument("-p", "--project", help="from your own computer: render on this project's machine, write the PNG here")
     sp.add_argument("--field", help="an overlay field to color by, by label (default: the first; e.g. displacement)")
