@@ -979,7 +979,13 @@ export class Project extends DurableObject<Env> {
         const a = (r.args ?? {}) as { path?: unknown; hash?: unknown };
         const npy = r.op === "read" && typeof a.path === "string" && /\.npy$/i.test(a.path) && typeof a.hash === "string" && HASH.test(a.hash) ? npyCache(a.hash) : undefined;
         if (npy && (await this.sendCached(ws, r.rid, npy))) return;
-        if (!agent) return ws.send(JSON.stringify({ t: "res", rid: r.rid, error: away }));
+        // A saved, clean machine disappears from the machine list. Give the
+        // owner the autosave of the slot whose index we sent, never another
+        // machine's more recent copy. Offline reads must match the index hash.
+        if (!agent) return ws.send(JSON.stringify({
+          t: "res", rid: r.rid, error: away,
+          snapshot: r.op === "read" && typeof a.hash === "string" && HASH.test(a.hash) ? m0?.snapshot : undefined,
+        }));
         const grid = this.relay(ws, r.rid, "req", slot!, npy);
         agent.send(JSON.stringify({ t: "req", rid: grid, op: r.op, args: r.args ?? {} }));
         this.touch(slot);
@@ -989,7 +995,7 @@ export class Project extends DurableObject<Env> {
       // a viewer that reads packed meshes: one made before (any machine, by the file's content) comes from the cache
       const hash = m.v === 2 && typeof m.hash === "string" && HASH.test(m.hash) ? m.hash : undefined;
       if (hash && (await this.sendCached(ws, m.rid, hash))) return;
-      if (!agent) return ws.send(JSON.stringify({ t: "mesh-error", rid: m.rid, error: away }));
+      if (!agent) return ws.send(JSON.stringify({ t: "mesh-error", rid: m.rid, error: away, snapshot: hash ? m0?.snapshot : undefined }));
       const grid = this.relay(ws, m.rid, "mesh", slot!, hash);
       agent.send(JSON.stringify({ t: "mesh", rid: grid, path: m.path, hash: m.hash ?? "", ...(hash ? { v: 2 } : {}) }));
     }

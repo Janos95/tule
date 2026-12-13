@@ -45,6 +45,7 @@ import { render as renderFile, size, typeOf, TYPE_ICONS } from "./files.js";
 import { initOverlay, parseNpy } from "./overlay.js";
 import { initParts } from "./parts.js";
 import { initPlot } from "./plot.js";
+import { snapshotReader } from "./snapshot.js";
 import { Viewer, sortByFace } from "./viewer.js";
 
 const $ = (id) => document.getElementById(id);
@@ -87,6 +88,7 @@ const state = {
 let wantCam = parseCam(new URLSearchParams(location.search).get("cam"));
 if (new URLSearchParams(location.search).get("hide")) parts?.hide(new URLSearchParams(location.search).get("hide"));
 const meshes = new Map(); // hash -> Promise<parts>
+const savedFile = snapshotReader(auth.api, project);
 const pending = new Map(); // rid -> {resolve, reject, raw: bytes wanted as they are}
 let ws = null;
 let rid = 0;
@@ -191,7 +193,11 @@ async function sharedMesh(file) {
     const r = await fetch(`/api/share/${shareToken}/mesh?hash=${file.hash}`).catch(() => null);
     if (r?.ok) return unpack(await r.arrayBuffer(), 0);
   }
-  const bytes = await sharedFile(file.path ?? file.wire);
+  return browserMesh(file, await sharedFile(file.path ?? file.wire));
+}
+
+// Both shared links and stopped private copies can lack a precomputed mesh.
+async function browserMesh(file, bytes) {
   if (!stepWorker) {
     stepWorker = new Worker(new URL("./stepmesh.js", import.meta.url));
     stepWorker.onmessage = ({ data }) => {
@@ -226,7 +232,8 @@ function onText(m) {
     const p = pending.get(m.rid);
     pending.delete(m.rid);
     if (!p) return;
-    if (m.error) p.reject(new Error(m.error));
+    if (m.error && m.snapshot && p.saved) p.resolve(p.saved(m.snapshot));
+    else if (m.error) p.reject(new Error(m.error));
     else p.resolve(m);
   } else if (m.t === "event") {
     for (const f of listeners) f(m);
@@ -246,7 +253,8 @@ function req(op, args = {}, timeoutMs = 120_000) {
       reject(new Error(`the machine did not answer ${op} within ${timeoutMs / 1000} s`));
     }, timeoutMs);
     const done = (f) => (v) => (clearTimeout(timer), f(v));
-    pending.set(id, { resolve: done(resolve), reject: done(reject), raw: true });
+    const saved = op === "read" && args.hash ? (snapshot) => savedFile(snapshot, args) : null;
+    pending.set(id, { resolve: done(resolve), reject: done(reject), raw: true, saved });
     ws.send(JSON.stringify({ t: "req", rid: id, op, args }));
   });
 }
@@ -370,7 +378,8 @@ function request(file) {
       // the machine gives up after 15 minutes; past that the answer was lost on the way
       const timer = setTimeout(() => (pending.delete(id), reject(new Error("no answer from the machine; reload to try again"))), 960_000);
       const done = (f) => (v) => (clearTimeout(timer), f(v));
-      pending.set(id, { resolve: done(resolve), reject: done(reject) });
+      const saved = async (snapshot) => browserMesh(file, await savedFile(snapshot, file));
+      pending.set(id, { resolve: done(resolve), reject: done(reject), saved });
       ws.send(JSON.stringify({ t: "mesh", rid: id, path: file.wire, hash: file.hash, v: 2 }));
     });
     promise.catch(() => meshes.delete(file.hash)); // retry later
@@ -403,7 +412,7 @@ function machine(s) {
   $("save-now").hidden = !(n && st === "running");
   const text = $("machine-text");
   if (st === "offline") text.textContent = "reconnecting…";
-  else if (!m) text.textContent = "not loaded on a machine";
+  else if (!m) text.textContent = s.viewing && s.snapshot ? "viewing saved copy" : "not loaded on a machine";
   else {
     // the dot says running; the text says what is not obvious
     // unsaved: a running copy offers Save (which says it), a stopped one says so
@@ -475,7 +484,14 @@ function bigFrames(ff) {
         renderList();
         show();
       })
-      .catch(() => framesOf.delete(ff.hash));
+      .catch((e) => {
+        // A crash may leave an index newer than the last autosave. Do not
+        // leave the play bar spinning. A fresh index will retry the read.
+        framesOf.delete(ff.hash);
+        state.outputs = state.outputs.map((o) => o.meta?.framesFile?.hash === ff.hash ? { ...o, frameError: e.message } : o);
+        renderList();
+        show();
+      });
   }
   return framesOf.get(ff.hash);
 }
@@ -579,7 +595,7 @@ const building = (o) => o.building || o.build?.state === "building";
 
 /** One short fact for a row, and how to color it: "failed", "11 errors", "31 frames". */
 function fact(o) {
-  if (o.error || o.build?.state === "failed") return ["failed", "error"];
+  if (o.error || o.frameError || o.build?.state === "failed") return ["failed", "error"];
   if (building(o)) return ["building", "live"];
   // what it reads changed since it was built: it may not show the design any more (the tooltip says why)
   if (o.build?.state === "stale" && o.build.why !== "never built" && (o.files.length || o.docs.length)) return ["out of date", "warning"];
@@ -1006,6 +1022,12 @@ async function show() {
   if (state.shown === "page") state.shown = null;
   closePage();
   const kind = kindOf(o);
+  if (kind === "sequence" && o.frameError) {
+    clearStage();
+    state.shown = null;
+    offerDownload([]);
+    return setStatus(`Could not read motion frames. ${o.frameError}`);
+  }
   $("caption").hidden = kind === "overlay" || !o.meta?.title;
   $("caption").textContent = o.meta?.title ?? "";
   let shownFiles = o.files;
@@ -1454,7 +1476,7 @@ function offerDownload(list) {
 async function download(f) {
   closeDownload();
   try {
-    save(await req("read", { path: f.path, max: WHOLE }, 300_000), f.file.split("/").pop());
+    save(await readFile(f), f.file.split("/").pop());
   } catch (e) {
     flash(`Cannot download ${f.file}: ${e.message}`);
   }
