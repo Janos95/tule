@@ -61,7 +61,9 @@ The first command requires accelerated WebGPU. The second disables WebGPU
 for that page and verifies the interactive fallback. Both run without a
 project account. The checks move the camera, take a section, resize the view,
 toggle Studio and read back PNGs. They check that a moving camera uses the
-same path tracer as a still whenever WebGPU is available.
+same path tracer as a still whenever WebGPU is available. The GPU run also
+fires rays at thin faces from both sides and compares the resulting depths
+with double-precision intersections.
 
 ## Check a local geometry recording
 
@@ -91,3 +93,9 @@ For a large changing recording, add `--gpu --rebuild` and include a short
 forward and backward seek. After each traced capture the test switches
 Studio off and on, waits for a new tree and checks that the resulting PNG
 matches the first capture exactly. The rebuild is outside the reported time.
+
+Use `--gpu --reuse` to check path reuse on a moving recording. Start in
+a window with visible changes. The test compares up to 48 forward frames
+with the same frames traced in reverse and after nonconsecutive seeks.
+It holds the pixel grid fixed and compares the displayed PNGs byte for
+byte. See [Studio implementation](../web/STUDIO.md) for the cache rules.

@@ -213,8 +213,9 @@ export class Viewer {
 
   // Studio is optional. A section, a stress result or a highlighted part
   // always gets the original engineering rendering and its face colours.
-  async setStudio(on, options = {}) {
+  async setStudio(on, options = {}, sequence) {
     this.studioOptions = options ?? {};
+    this.studioSequence = sequence;
     if (this.studioOn === !!on) return;
     this.studioOn = !!on;
     this.dirty = true;

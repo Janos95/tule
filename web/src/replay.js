@@ -158,6 +158,19 @@ export class Replay {
     const ticket=this.openTicket={};
     const current=()=>!this.closed&&ticket===this.openTicket;
     this.switching=true;
+    this.ui.image.disabled=true;
+    // Retain a completed frame while the other device starts and builds
+    // its index. Release the old geometry immediately, even on large jobs.
+    if(this.presented&&this.renderer){
+      const still=document.createElement("canvas");
+      still.width=this.canvas.width;
+      still.height=this.canvas.height;
+      try {
+        this.renderer.presentAgain?.();
+        still.getContext("2d").drawImage(this.canvas,0,0);
+        this.ui.view.replaceChildren(still);
+      } catch { /* A lost device may no longer have a frame to copy. */ }
+    }
     this.renderer?.dispose();
     this.renderer=null;
     this.active=null;
@@ -183,7 +196,6 @@ export class Replay {
       }
       if(!current()){r.dispose();return;}
       this.canvas=canvas;
-      this.ui.view.replaceChildren(canvas);
       this.renderer=r;
       this.ui.studio.title=this.studio&&this.noGPU?"Studio unavailable · Regular view":"Studio lighting · "+r.kind;
     }finally{
@@ -369,7 +381,12 @@ export class Replay {
       this.dirty=false;
       this.update(t);
       this.notice("");
-      if(!this.presented){this.presented=true;this.ui.image.disabled=false;this.options.present();}
+      if(!this.presented){
+        this.ui.view.replaceChildren(this.canvas);
+        this.presented=true;
+        this.ui.image.disabled=false;
+        this.options.present();
+      }
       if(!this.playing)this.options.change(t,this.studio);
       if(t===m.frames-1&&this.playing)this.play(false);
     }
@@ -453,17 +470,19 @@ export class Replay {
     return this.picture()?.toDataURL("image/png")??null;
   }
   async image(refine){
-    if(refine&&!this.playing){
-      const target=this.wanted;
-      while(!this.settled()){
-        if(this.closed||this.failure||this.playing||target!==this.wanted)return null;
-        await new Promise(requestAnimationFrame);
-      }
-      if(target!==this.frame)return null;
-      if(this.studio && this.renderer.traced) {
-        if(!await this.renderer.finish() || this.closed || this.dirty || this.playing ||
-          this.wanted!==target || this.frame!==target)return null;
-      }
+    // A caller can request the image in the same turn as a camera edit
+    // or a renderer switch. Wait for a frame from the requested view.
+    const opening=this.openTicket,target=this.wanted;
+    const still=refine&&!this.playing;
+    const stale=()=>this.closed||this.failure||opening!==this.openTicket||
+      (still&&(this.playing||target!==this.wanted));
+    while(!stale()&&(this.switching||!this.presented||(!this.playing&&this.dirty)||
+          (still&&!this.settled()))){
+      await new Promise(requestAnimationFrame);
+    }
+    if(stale())return null;
+    if(still&&this.studio&&this.renderer.traced){
+      if(!await this.renderer.finish()||stale()||this.dirty||this.frame!==target)return null;
     }
     return this.picture();
   }

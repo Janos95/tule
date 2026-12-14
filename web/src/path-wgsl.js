@@ -6,7 +6,11 @@ const frame = /* wgsl */ `
 struct Camera {
   center:vec4f, right:vec4f, up:vec4f, eye:vec4f,
   screen:vec4f, floor:vec4f, sample:vec4f, rig:vec4f,
-  modelX:vec4f, modelY:vec4f, modelZ:vec4f,
+  // shift.xy is the lens offset. reuse.xy is (valid through, has edits).
+  // scene holds the zero-based frame, instance node count, motion and
+  // whether the previous frame belongs to the same view and geometry.
+  shift:vec4f, reuse:vec4f, scene:vec4f,
+  lx:vec4f, ly:vec4f, lz:vec4f, hx:vec4f, hy:vec4f, hz:vec4f,
 }
 @group(0) @binding(0) var<uniform> v: Camera;
 // Use the first few path samples to establish a smooth floor. A ground
@@ -16,9 +20,9 @@ fn floorSamples(count:u32)->u32 {
   if(inMotion()){return 4u*count;}
   return max(2u*count,min(32u,8u*count));
 }
-fn inMotion()->bool{return v.modelZ.z>.5;}
+fn inMotion()->bool{return v.scene.z>.5;}
 fn principal()->vec2f {
-  return select(vec2f(0.),vec2f(v.modelX.w,v.modelY.w),v.screen.w>0.);
+  return v.shift.xy;
 }
 fn view(q:vec3f)->vec3f {
   return vec3f(dot(q,v.right.xyz),dot(q,v.up.xyz),dot(q,v.eye.xyz));
@@ -268,7 +272,7 @@ fn timber(base:vec3f,p:vec3f,axis:vec3f,pixel:f32)->vec3f {
                +.15*(fibres-.5)*(1.-smoothstep(.25,1.8,pixel));
   return base*(1.+vec3f(.80,1.04,1.28)*weight);
 }
-fn materialOf(k:u32,body:u32)->u32 {return body;}
+fn materialOf(k:u32,body:u32)->u32 {return select(body,k-1u,k!=0u);}
 fn modelSurface(k:u32,p:vec3f,n:vec3f,instance:u32)->Material {
   let m=materials[k];
   var color=m.color.rgb;
@@ -392,6 +396,29 @@ fn shadow(o:vec3f,d:vec3f,u:vec2f)->f32 {
   shadows[idx]=sum;
 }
 
+
+// Resolve the horizontal half of the separable ground filter once per
+// shadow row. The prefix remains the unfiltered sum for later samples.
+@compute @workgroup_size(8,8) fn blurFloor(@builtin(global_invocation_id) gid:vec3u) {
+  let size=(vec2i(v.screen.xy)+3)/4;
+  let q=vec2i(gid.xy);
+  let width=i32(v.screen.x);
+  if(q.x>=width || q.y>=size.y){return;}
+  let x=(f32(q.x)+.5)*.25-.5;
+  let mid=i32(round(x));
+  let radius=select(3,5,inMotion());
+  let sigma=select(.37,.09,inMotion());
+  var sum=0.;var den=0.;
+  for(var i=-radius;i<=radius;i++){
+    let p=clamp(mid+i,0,size.x-1);
+    let dx=f32(p)-x;
+    let k=exp2(-sigma*dx*dx);
+    sum+=shadows[q.y*size.x+p]*k;
+    den+=k;
+  }
+  shadows[size.x*size.y+q.y*width+q.x]=sum/den;
+}
+
 // Accumulate a guide behind a transmitting surface even if a fine feature
 // covers only a fraction of a pixel. Reflecting paths do not vote on the
 // albedo behind the glass. Two halves hold a sum and its sample count.
@@ -402,6 +429,12 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
 @compute @workgroup_size(8,8) fn integrate(@builtin(global_invocation_id) gid:vec3u){
   if(any(gid.xy>=vec2u(v.screen.xy))){return;}
   let idx=gid.x+gid.y*u32(v.screen.x);
+  // In opaque replays the glass guide is free. Store the inclusive
+  // frame through which every segment of this sample misses all edits.
+  let cache=!assembly && inMotion();
+  let frame=u32(v.scene.x);
+  if(cache && v.scene.w>.5 && pixels[idx].shade>=frame){return;}
+  var valid=select(0u,u32(v.reuse.x),cache);
   let sample=u32(v.sample.x);
   let eps=.0018*v.center.w;
   let far=v.eye.w;
@@ -423,6 +456,20 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
   var diffuse=false;
   for(var step=0u;step<12u;step++){
     let hit=contact(o,d,eps,far);
+    if(!assembly && valid!=0u && v.reuse.y>.5) {
+      // Includes misses towards the environment and secondary rays.
+      let inv=1./select(d,vec3f(1.e-12),abs(d)<vec3f(1.e-12));
+      let x0=(v.lx-o.x)*inv.x;
+      let x1=(v.hx-o.x)*inv.x;
+      let y0=(v.ly-o.y)*inv.y;
+      let y1=(v.hy-o.y)*inv.y;
+      let z0=(v.lz-o.z)*inv.z;
+      let z1=(v.hz-o.z)*inv.z;
+      let stop=min(min(max(x0,x1),vec4f(hit.t+eps)),min(max(y0,y1),max(z0,z1)));
+      let start=max(max(min(x0,x1),vec4f(0.)),max(min(y0,y1),min(z0,z1)));
+      if(any(start<=stop*1.000002)){valid=0u;}
+    }
+    if(cache){pi.shade=valid;}
     if(hit.t>=far){
       if(step==0u){
         pixels[idx]=pi;
@@ -546,22 +593,22 @@ fn usable(q:vec2i)->bool {return all(q>=vec2i(0))&&all(q<vec2i(v.screen.xy));}
 fn indexOf(q:vec2i)->u32 {return u32(q.y)*u32(v.screen.x)+u32(q.x);}
 @group(0) @binding(8) var<storage,read> shadows:array<f32>;
 fn floorAt(xy:vec2f)->f32 {
+  let size=(vec2i(v.screen.xy)+3)/4;
   let uv=xy*.25-.5;
   let mid=vec2i(round(uv));
-  let size=(vec2i(v.screen.xy)+3)/4;
-  var num=0.;var den=0.;
-  let radius=select(0,select(3,5,inMotion()),v.floor.y>.5);
+  let samples=f32(floorSamples(u32(v.sample.x)+1u));
+  if(v.floor.y<.5){return shadows[mid.y*size.x+mid.x]/samples;}
+  let radius=select(3,5,inMotion());
+  let sigma=select(.37,.09,inMotion());
+  var sum=0.;var den=0.;
   for(var j=-radius;j<=radius;j++){
-    for(var i=-radius;i<=radius;i++){
-      let p=clamp(mid+vec2i(i,j),vec2i(0),size-1);
-      let d=vec2f(p)-uv;
-      let sample=shadows[p.x+p.y*size.x];
-      let k=exp2(-select(.37,.09,inMotion())*dot(d,d));
-      num+=sample*k;
-      den+=k;
-    }
+    let p=clamp(mid.y+j,0,size.y-1);
+    let dy=f32(p)-uv.y;
+    let k=exp2(-sigma*dy*dy);
+    sum+=shadows[size.x*size.y+p*i32(v.screen.x)+i32(xy.x)]*k;
+    den+=k;
   }
-  return num/(den*f32(floorSamples(u32(v.sample.x)+1u)));
+  return sum/(den*samples);
 }
 fn first(idx:u32,pix:vec2i,stride:i32,level:u32)->vec4f {
   let g=pixels[idx];
@@ -601,7 +648,7 @@ fn first(idx:u32,pix:vec2i,stride:i32,level:u32)->vec4f {
       var cw=w*exp2(-.88*err*err-(180.+125.*f32(level))*max(0.,1.-cosine));
       var val=sums[other]/max(1.,k);
       if(level>0u){val=textureLoad(source,cell,0);}
-      if(g.shade!=0u && h.shade!=0u){
+      if(assembly && g.shade!=0u && h.shade!=0u){
         let ratio=al/albedo(h);
         let diff=log2(ratio);
         cw*=exp2(-4.*diff*diff);
@@ -693,10 +740,10 @@ fn readColor(uv:vec2f)->vec3f {return textureSampleLevel(screen,smoothSampler,uv
 }
 `;
 
-export function pathShaders(assembly=false) {
-  const studio=frame+surface+(assembly?cad:metals);
+export function pathShaders(assembly = false) {
+  const studio = `const assembly=${!!assembly};\n` + frame + surface + (assembly ? cad : metals);
   return {
-    trace:studio+hierarchy+directions+integrator,
-    resolve:studio+normalDecode+resolve,
+    trace: studio + hierarchy + directions + integrator,
+    resolve: studio + normalDecode + resolve,
   };
 }

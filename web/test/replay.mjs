@@ -29,26 +29,58 @@ test("waiting for a still distinguishes motion, completed rays and the ordinary 
   assert.equal(replay.settled(),false);
 });
 
-test("a pending PNG does not capture a different seek or a later output",async(t)=>{
-  let finish,ready=false;
-  const old=globalThis.requestAnimationFrame;
-  globalThis.requestAnimationFrame=callback=>{finish=callback;};
-  t.after(()=>{if(old)globalThis.requestAnimationFrame=old;else delete globalThis.requestAnimationFrame;});
-  const canvas={};
-  const renderer={settled:()=>ready};
-  const replay=Object.assign(Object.create(Replay.prototype),{renderer,canvas,studio:true,presented:true,frame:0,wanted:0});
-  assert.equal(await replay.image(false),canvas);
-  const waiting=replay.image(true);
-  ready=true;
-  replay.frame=replay.wanted=1;
+test("a pending PNG does not capture a different seek or a later output", async (t) => {
+  let finish,
+    ready = false;
+  const old = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    finish = callback;
+  };
+  t.after(() => {
+    if (old) globalThis.requestAnimationFrame = old;
+    else delete globalThis.requestAnimationFrame;
+  });
+  const canvas = {};
+  const renderer = { settled: () => ready };
+  const replay = Object.assign(Object.create(Replay.prototype), {
+    renderer,
+    canvas,
+    studio: true,
+    presented: true,
+    frame: 0,
+    wanted: 0,
+  });
+  assert.equal(await replay.image(false), canvas);
+  const waiting = replay.image(true);
+  ready = true;
+  replay.frame = replay.wanted = 1;
   finish();
-  assert.equal(await waiting,null);
-  assert.equal(await replay.image(true),canvas);
-  ready=false;
-  const closing=replay.image(true);
-  replay.closed=true;
+  assert.equal(await waiting, null);
+  assert.equal(await replay.image(true), canvas);
+  // Invalidate in the same turn as capture, before the first presentation.
+  replay.dirty = true;
+  const rescheduled = replay.image(true);
+  replay.frame = replay.wanted = 2;
+  replay.dirty = false;
   finish();
-  assert.equal(await closing,null);
+  assert.equal(await rescheduled, null);
+  replay.switching = true;
+  const switched = replay.image(true);
+  replay.openTicket = {};
+  replay.switching = false;
+  finish();
+  assert.equal(await switched, null);
+  // A capture requested during this particular switch may complete.
+  replay.switching = true;
+  const correct = replay.image(true);
+  replay.switching = false;
+  finish();
+  assert.equal(await correct, canvas);
+  ready = false;
+  const closing = replay.image(true);
+  replay.closed = true;
+  finish();
+  assert.equal(await closing, null);
 });
 
 test("packet retries preserve the requested id through a dropped, incomplete or busy response",async()=>{

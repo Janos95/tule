@@ -11,10 +11,10 @@ import { indexOfReplay } from "../web/src/replay-codec.js";
 
 const { positionals: [folder, ...numbers], values } = parseArgs({
   allowPositionals: true,
-  options: { gl: { type: "boolean" }, gpu: { type: "boolean" }, out: { type: "string" }, rebuild: { type: "boolean" } },
+  options: { gl: { type: "boolean" }, gpu: { type: "boolean" }, out: { type: "string" }, rebuild: { type: "boolean" }, reuse: {type: "boolean"} },
 });
-if (!folder || values.gl && values.gpu || values.rebuild && !values.gpu)
-  throw Error("node qa/replay.mjs [--gl | --gpu [--rebuild]] [--out DIR] RECORDING [FRAME ...]");
+if (!folder || values.gl && values.gpu || (values.rebuild||values.reuse) && !values.gpu)
+  throw Error("node qa/replay.mjs [--gl | --gpu [--rebuild] [--reuse]] [--out DIR] RECORDING [FRAME ...]");
 const root = resolve(folder), dist = fileURLToPath(new URL("../web/dist/", import.meta.url));
 const html = await readFile(join(dist, "index.html"));
 const scene = await readFile(join(root, "scene.tgr"));
@@ -92,12 +92,18 @@ try {
     if (values.rebuild && state.traced) {
       // Switching Studio off drops even the stable subtree. A fresh build
       // may put a face at a different index but should give the same picture.
-      await page.evaluate(async () => {
+      const regular = await page.evaluate(async () => {
         tule.studio(false);
-        await tule.captureStudio();
+        return (await tule.captureStudio())?.startsWith("data:image/png;base64,");
       });
+      assert(regular,"Capture immediately after leaving Studio must wait for the regular view");
       await page.waitForFunction(() => !tule.studio().studio && tule.studio().settled);
-      await page.evaluate(() => tule.studio(true));
+      const first = await page.evaluate(async () => {
+        tule.studio(true);
+        const png = await tule.captureStudio();
+        return png?.startsWith("data:image/png;base64,") && tule.replay().traced;
+      });
+      assert(first,"Switching back must wait for a traced frame");
       await page.waitForFunction(() => tule.studio().settled, null, { timeout: 120000 });
       const rebuilt = await page.evaluate(async () => {
         const png = await tule.captureStudio({refine:true});
@@ -108,6 +114,35 @@ try {
       assert(rebuilt.state.traced && rebuilt.state.samples === state.samples);
       assert(rebuilt.png === png, "Rebuilding the hierarchy changed the image on frame " + frame);
     }
+  }
+  if(values.reuse){
+    // Fit under the interactive pixel budget at every GPU speed. The
+    // second sweep draws the same positions in reverse, forcing fresh
+    // rays at each pixel. Also test skips across the lookahead horizon.
+    await page.setViewportSize({width:480,height:300});
+    const first=samples[0], last=Math.min(first+47,m.frames);
+    assert(last>first&&m.window>1,"Use a replay with motion after the first test frame");
+    const frames=Array.from({length:last-first+1},(_,i)=>first+i);
+    const compared=await page.evaluate(async frames=>{
+      async function capture(frame){
+        const state=await tule.replay({frame});
+        if(state.frame!==frame||state.samples!==1||!state.traced)throw Error("Expected traced motion on frame "+frame);
+        const png=await tule.captureStudio();
+        if(!png)throw Error("Missing PNG");
+        return png;
+      }
+      const forward=new Map();
+      for(const f of frames)forward.set(f,await capture(f));
+      for(const f of [...frames].reverse()){
+        if(forward.get(f)!==await capture(f))throw Error("Forward/reverse mismatch on frame "+f);
+      }
+      for(const i of [1,4,15,33,34,46]){
+        if(i<frames.length && forward.get(frames[i])!==await capture(frames[i]))
+          throw Error("Seek mismatch on frame "+frames[i]);
+      }
+      return frames.length;
+    },frames);
+    console.log("Matched",compared,"forward and reverse motion frames");
   }
   assert.deepEqual(errors, []);
 } finally {

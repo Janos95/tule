@@ -9,63 +9,83 @@ fn octa(k:u32)->vec3f {
 // Shared triangle layout and traversal for camera, reflection and shadow rays.
 // Body-space trees use bounded stacks. A short stackless traversal selects
 // instances in world space. Transform both the origin and the direction.
-export const hierarchy = /* wgsl */ `
+export const hierarchy =
+  /* wgsl */ `
 
-struct Box { lo:vec3f, link:u32, hi:vec3f, root:u32 }
+struct Box { lo:vec4u,hi:vec4u }
 struct Contact { t:f32, face:u32, bary:vec2f, body:u32 }
 @group(0) @binding(12) var<storage,read> times:array<vec2u>;
 @group(0) @binding(6) var<storage,read> points:array<vec4u>;
 @group(0) @binding(7) var<storage,read> faces:array<vec4u>;
 @group(0) @binding(8) var<storage,read> boxes:array<Box>;
-` + normalDecode + /* wgsl */ `
+` +
+  normalDecode +
+  /* wgsl */ `
 // Keep the subtraction before scaling. Subtracting two large scaled
 // distances loses the thin bounds of cuts close to a secondary origin.
-fn enter(box:Box,o:vec3f,inv:vec3f,near:f32,far:f32)->f32 {
-  let a=(box.lo-o)*inv;
-  let b=(box.hi-o)*inv;
-  let l=min(a,b); let h=max(a,b);
-  let leave=min(min(h.x,far),min(h.y,h.z));
-  let start=max(max(near,l.x),max(l.y,l.z));
-  return select(1.e36,start,start<=leave*1.000001);
-}
 fn walk(o:vec3f,dir:vec3f,near:f32,far:f32,root:u32,body:u32,best:Contact)->Contact {
   let inv=1./select(dir,vec3f(1.e-12),abs(dir)<vec3f(1.e-12));
   let ad=abs(dir);
   let kz=select(select(1u,0u,ad.x>ad.y),2u,ad.z>=max(ad.x,ad.y));
-  let kx=(kz+1u)%3u;
-  let ky=(kx+1u)%3u;
-  let shear=vec2f(dir[kx],dir[ky])*inv[kz];
-  // One deferred child per level, bounded by DEPTH in studio-worker.js.
-  var stack:array<u32,28>;
+  let invZ=inv[kz];
+  let shear=vec2f(dir[(kz+1u)%3u],dir[(kz+2u)%3u])*invZ;
+  // Up to three deferred children at each of 14 four-way levels.
+  var stack:array<u32,42>;
   var top=0u;
   var ix=root;
   var res=best;
-
-  loop {
+  loop{
     if(ix<0x01000000u){
-      let first=ix;
-      let last=ix+1u;
-      let left=boxes[first];let right=boxes[last];
-      let a=enter(left,o,inv,near,res.t);
-      let b=enter(right,o,inv,near,res.t);
-      if(min(a,b)<1.e35){
-        let front=a<=b;
-        if(max(a,b)<1.e35){
-          let other=select(left.link,right.link,front);
-          stack[top]=other;top++;
+      // Two 32-byte records give the parent origin, extent, four
+      // links and the outward-rounded bounds of four children.
+      let box=boxes[ix];
+      let low=boxes[ix+1u].lo;
+      let high=boxes[ix+1u].hi;
+      let link=vec4u(box.lo.w,box.hi.w,high.zw);
+      let origin=(bitcast<vec3f>(box.lo.xyz)-o)*inv;
+      let scale=bitcast<vec3f>(box.hi.xyz)*inv;
+      let x0=fma(unpack4x8unorm(select(low.x,low.y,inv.x<0.)),vec4f(scale.x),vec4f(origin.x));
+      let x1=fma(unpack4x8unorm(select(low.y,low.x,inv.x<0.)),vec4f(scale.x),vec4f(origin.x));
+      let y0=fma(unpack4x8unorm(select(low.z,low.w,inv.y<0.)),vec4f(scale.y),vec4f(origin.y));
+      let y1=fma(unpack4x8unorm(select(low.w,low.z,inv.y<0.)),vec4f(scale.y),vec4f(origin.y));
+      let z0=fma(unpack4x8unorm(select(high.x,high.y,inv.z<0.)),vec4f(scale.z),vec4f(origin.z));
+      let z1=fma(unpack4x8unorm(select(high.y,high.x,inv.z<0.)),vec4f(scale.z),vec4f(origin.z));
+      let a=max(max(vec4f(near),x0),max(y0,z0));
+      let b=min(min(vec4f(res.t),x1),min(y1,z1));
+      let ok=(a<=b*1.000001)&(link!=vec4u(0xffffffffu));
+      if(any(ok)){
+        let n=dot(vec4u(ok),vec4u(1u));
+        if(n==1u){
+          ix=select(select(link.w,link.z,ok.z),select(link.y,link.x,ok.x),ok.x||ok.y);
+          continue;
         }
-        ix=select(right.link,left.link,front);
+        var dist=select(vec4f(1.e36),a,ok);
+        var key=link;
+        // Three stages of a sorting network, near children first.
+        let p1=dist.xz>dist.yw;
+        let m1=vec4<bool>(p1.xxyy);
+        dist=select(dist,dist.yxwz,m1);key=select(key,key.yxwz,m1);
+        let p2=dist.xy>dist.zw;
+        let m2=vec4<bool>(p2.xyxy);
+        dist=select(dist,dist.zwxy,m2);key=select(key,key.zwxy,m2);
+        key=select(key,key.xzyw,dist.y>dist.z);
+        if(n==4u){stack[top]=key.w;top++;}
+        if(n>=3u){stack[top]=key.z;top++;}
+        stack[top]=key.y;top++;
+        ix=key.x;
         continue;
       }
     }else{
+      let kx=(kz+1u)%3u;
+      let ky=(kx+1u)%3u;
       let begin=ix&0xffffffu;
       let stop=begin+(ix>>24u);
       for(var j=begin;j<stop;j++){
         let face=faces[j];
         let code=face.w>>8u;
-        if(code!=0u){
+        if(!assembly&&code!=0u){
           let span=times[code-1u];
-          let frame=u32(v.modelZ.x);
+          let frame=u32(v.scene.x);
           if(frame<span.x||frame>=span.y){continue;}
         }
         // Project onto the plane perpendicular to the ray. Using the same
@@ -80,17 +100,32 @@ fn walk(o:vec3f,dir:vec3f,near:f32,far:f32,root:u32,body:u32,best:Contact)->Cont
         let x=vec3f(a0.x,a1.x,a2.x);
         let y=vec3f(a0.y,a1.y,a2.y);
         let edges=x.yzx*y.zxy-y.yzx*x.zxy;
-        if(any(edges<vec3f(0.))&&any(edges>vec3f(0.))){continue;}
+        if(min(edges.x,min(edges.y,edges.z))<0. && max(edges.x,max(edges.y,edges.z))>0.){continue;}
         let area=dot(edges,vec3f(1.));
         if(area==0.){continue;}
         let weights=edges/area;
-        let z=dot(weights,vec3f(v0[kz],v1[kz],v2[kz]))*inv[kz];
+        let axisDepth=vec3f(v0[kz],v1[kz],v2[kz]);
+        var z=dot(weights,axisDepth)*invZ;
+        if(min(axisDepth.x,min(axisDepth.y,axisDepth.z))<=0. &&
+           max(axisDepth.x,max(axisDepth.y,axisDepth.z))>=0.){
+          // A secondary origin between the vertices can lose the sign
+          // of its distance on long, thin faces. Keep the edge tests but
+          // compute signed depth directly with a short triangle edge.
+          let a=bitcast<vec3f>(points[face.x].xyz);
+          let b=bitcast<vec3f>(points[face.y].xyz);
+          let c=bitcast<vec3f>(points[face.z].xyz);
+          let ab=b-a;let bc=c-b;let ac=c-a;
+          let n=cross(ab,select(ac,bc,dot(bc,bc)<dot(ac,ac)));
+          let den=dot(dir,n);
+          if(den==0.){continue;}
+          z=dot(v0,n)/den;
+        }
         if(z>near && z<=res.t){
           // With contracted multiply-adds a collapsed projected triangle can
           // have three identical, nonzero edge functions. Reject it whenever
           // the ray lies outside the projected bounds, regardless of winding.
           if(any(min(a0,min(a1,a2))>vec2f(0.)) || any(max(a0,max(a1,a2))<vec2f(0.))){continue;}
-            if(z==res.t){
+          if(z==res.t){
             if(z==far){continue;}
             // Prefer a hit inside the face over one grazing its edge. A
             // shared edge may be visited in either order after a mesh edit.
@@ -114,27 +149,27 @@ fn walk(o:vec3f,dir:vec3f,near:f32,far:f32,root:u32,body:u32,best:Contact)->Cont
 }
 fn contact(origin:vec3f,direction:vec3f,near:f32,far:f32)->Contact {
   let inv=1./select(direction,vec3f(1.e-12),abs(direction)<vec3f(1.e-12));
-  let count=u32(v.modelZ.y);
+  let count=u32(v.scene.y);
   var result=Contact(far,0u,vec2f(0.),0u);
   var cursor=0u;
   while(cursor<count){
     let box=boxes[cursor];
-    let a=(box.lo-origin)*inv;
-    let b=(box.hi-origin)*inv;
+    let a=(bitcast<vec3f>(box.lo.xyz)-origin)*inv;
+    let b=(bitcast<vec3f>(box.hi.xyz)-origin)*inv;
     let l=min(a,b);let h=max(a,b);
     let leave=min(min(h.x,result.t),min(h.y,h.z));
     let visible=max(max(0.,l.x),max(l.y,l.z))<=leave*1.000001;
-    if(box.link<0x80000000u){
-      cursor=select(box.link,cursor+1u,visible);
+    if(box.lo.w<0x80000000u){
+      cursor=select(box.lo.w,cursor+1u,visible);
       continue;
     }
     cursor++;
     if(!visible){continue;}
-    let body=box.link&0x7fffffffu;
+    let body=box.lo.w&0x7fffffffu;
     let obj=pose[body];
     let inverse=mat3x3f(obj.nx.xyz,obj.ny.xyz,obj.nz.xyz);
     let o=inverse*(origin-vec3f(obj.x.w,obj.y.w,obj.z.w));
-    result=walk(o,inverse*direction,near,far,box.root,body,result);
+    result=walk(o,inverse*direction,near,far,box.hi.w,body,result);
   }
   return result;
 }

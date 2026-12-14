@@ -21,7 +21,7 @@ Parts, assemblies and sequences default to the ordinary CAD view unless the outp
 
 CAD and replay share one WebGPU path tracer. It sends perspective rays through CAD assemblies and parallel rays through replays. Reflections and transmission can show parts outside the screen. Each path can sample glossy and diffuse surfaces, thin glass and a softly shadowed ground plane. The Studio image is for presentation. Use the model dimensions and section tool for engineering decisions.
 
-During playback, orbiting and scrubbing, Studio traces one sample per pixel and adjusts the number of pixels based on recent GPU completion times. The first view can take longer while the shaders compile and the geometry uploads. A worker builds a search tree for each mesh in its own coordinates. Placed copies share a tree. Moving a part updates its transform and world bounds. Moving just the camera reuses all the trees.
+During playback, orbiting and scrubbing, Studio traces one sample per pixel and adjusts the number of pixels based on recent GPU completion times. The first view can take longer while the shaders compile and the geometry uploads. A worker builds a search tree for each mesh in its own coordinates. Placed copies share a tree. Parts that use the same placement throughout a sequence can also share an index and keep their own materials. Moving a part updates its transform and world bounds. Moving just the camera reuses all the trees.
 
 After about a tenth of a second without motion, Studio returns to the full supported resolution. It accumulates 4 to 32 samples per pixel, aiming to settle in about a second. An edge-aware filter uses normals, depth, materials, visibility through glass and per-pixel variance to reduce noise. Filtering leaves the original lighting sum intact. Exporting a still continues that sum to 32 samples. New input cancels outstanding refinement.
 
@@ -29,7 +29,7 @@ Use `tule.studio().traced` to check whether a CAD view uses ray tracing. The val
 
 ## Replays
 
-`outputs.replay` starts in Studio. It streams mesh changes and body placements around the playhead. The worker indexes geometry shared by nearby windows separately from shorter edits, so advancing a frame can reuse the triangles on the GPU. A ray can hit a face from its first frame up to, but excluding, its removal frame. Seeking backwards uses the same rule. Geometry and placements switch together once the requested window is ready.
+`outputs.replay` starts in Studio. It streams mesh changes and body placements around the playhead. The worker indexes geometry shared by nearby windows separately from shorter edits, so advancing a frame can reuse the triangles on the GPU. When the camera stays still during forward playback, a sample can carry over if every ray in its path misses the changing geometry. A ray can hit a face from its first frame up to, but excluding, its removal frame. Seeking backwards uses the same rule. Geometry and placements switch together once the requested window is ready.
 
 Choose the camera button to save a PNG without the controls. During playback it saves the displayed frame. Pause first to wait for the best available image. The browser API uses the same frame numbers as the viewer.
 

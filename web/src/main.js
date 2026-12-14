@@ -1359,7 +1359,7 @@ function showStudio(o) {
   const on = !!o && (studioChoices.get(o.id) ?? suggested);
   if (studioOutput === o && viewer.studioOn === on) return;
   studioOutput = o;
-  studioReady = viewer.setStudio(on, look).then(studioButton);
+  studioReady = viewer.setStudio(on, look, o?.meta?.frames).then(studioButton);
   studioButton();
 }
 function chooseStudio(on) {
