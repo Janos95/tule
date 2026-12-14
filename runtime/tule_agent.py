@@ -143,7 +143,10 @@ class Outputs:
         self._walk("inputs", out)
         for top in self.WATCHED:
             self._walk(top, out)
-        return tuple(out)
+        # A published replay can leave an empty live stage during the
+        # cache upload. Removing it changes build status without touching
+        # any files. Use the same snapshot to compare and report stages.
+        return tuple(out), running
 
     def changed(self) -> bool:
         s = self._stamp()
@@ -170,13 +173,12 @@ class Outputs:
         path is relative to /workspace; file to the entry's folder."""
         groups: dict[tuple, dict] = {}
         staged: dict[str, dict] = {}
-        running = self._running()
+        stamp, running = self.stamp or ((), {})
         src = os.path.join(self.root, "src")
         try:  # folders in src/ are groups: src/checks/fit.py makes outputs/checks/fit/
             sections = {f for f in os.listdir(src) if not f.startswith((".", "_")) and os.path.isdir(os.path.join(src, f))}
         except OSError:
             sections = set()
-        stamp = self.stamp or ()  # read once: changed() replaces it from another thread
         for rel, size, mtime in stamp:
             root, _, rest = rel.partition(os.sep)
             if root not in self.ROOTS:

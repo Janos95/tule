@@ -602,7 +602,12 @@ const building = (o) => o.building || o.build?.state === "building";
 /** One short fact for a row, and how to color it: "failed", "11 errors", "31 frames". */
 function fact(o) {
   if (o.error || o.frameError || o.build?.state === "failed") return ["failed", "error"];
-  if (building(o)) return ["building", "live"];
+  if (building(o)) {
+    if (state.machine !== "stopped") return ["building", "live"];
+    // A saved index may predate removal of an empty build stage. Show
+    // published files normally, but flag a partial or outdated build.
+    if (o.building || o.build?.why || !views(o).length) return ["interrupted", "warning"];
+  }
   // what it reads changed since it was built: it may not show the design any more (the tooltip says why)
   if (o.build?.state === "stale" && o.build.why !== "never built" && (o.files.length || o.docs.length)) return ["out of date", "warning"];
   if (o.build?.state === "stale" && o.build.why === "never built") return ["not built", ""];
