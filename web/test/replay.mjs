@@ -50,6 +50,31 @@ test("Play waits for the initial GPU frame before starting the replay clock", ()
   assert.deepEqual(shown, [1]);
 });
 
+test("only uninterrupted playback can queue a third frame behind a slow rotation", () => {
+  const renderer = { inFlight: 0, render() {} };
+  const replay = Object.assign(Object.create(Replay.prototype), {
+    renderer, playing: true, t0: 0, frame: 0, wanted: 0, speed: 1, presented: true, draws: 0,
+    m: { frames: 100, fps: 60, window: 100, blocks: [[]], bodies: [] },
+    active: { w: 0, pages: [], motion: null }, orbit: { view() {} },
+    poses: [], kick() {}, update() {}, notice() {}, resize() {},
+  });
+  replay.draw(100);
+  renderer.inFlight = 2;
+  replay.draw(117);
+  assert.equal(replay.frame, 1);
+  renderer.inFlight = 3;
+  replay.draw(133);
+  assert.equal(replay.frame, 1);
+  renderer.inFlight = 2;
+  replay.dirty = true;
+  replay.draw(150);
+  assert.equal(replay.frame, 1);
+  renderer.inFlight = 1;
+  replay.draw(167);
+  assert.equal(replay.frame, 4);
+  assert.equal(replay.draws, 2);
+});
+
 test("a stale animation tick cannot count time from before Play", () => {
   const shown = [];
   const replay = Object.assign(Object.create(Replay.prototype), {

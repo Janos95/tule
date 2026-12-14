@@ -91,8 +91,8 @@ number. The reported time includes seeking and refinement.
 
 For a large changing recording, add `--gpu --rebuild` and include a short
 forward and backward seek. After each traced capture the test switches
-Studio off and on, waits for a new tree and checks that the resulting PNG
-matches the first capture exactly. The rebuild is outside the reported time.
+Studio off and on, checks the WebGL triangle count, waits for a new tree
+and checks that its triangle count and PNG match the first capture exactly. The rebuild is outside the reported time.
 
 Use `--gpu --reuse` to check path reuse on a moving recording. Start in
 a window with visible changes. The test compares up to 48 forward frames

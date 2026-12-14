@@ -348,7 +348,11 @@ export class Replay {
     // Start the playback clock after that frame, so an immediate Play
     // does not consume the opening samples while the GPU is occupied.
     const starting=this.playing&&!this.t0;
-    if(r.inFlight>=2||(starting&&(r.inFlight||now<this.requestedAt))){this.kick();return;}
+    // During uninterrupted playback a rotation can take two refreshes.
+    // Let one more frame of that known sequence queue behind it. Orbit,
+    // seek, pause and resize still have the interactive two-frame cap.
+    const limit=this.playing&&!this.dirty?3:2;
+    if(r.inFlight>=limit||(starting&&(r.inFlight||now<this.requestedAt))){this.kick();return;}
     if(this.playing&&!this.waiting){
       if(!this.t0){this.t0=now;this.start=this.wanted;this.roundBias=0;}
       // A 16.666 ms clock slowly crosses the half-frame mark at 60 fps.

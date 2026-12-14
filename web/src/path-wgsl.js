@@ -341,9 +341,34 @@ const integrator = /* wgsl */ `
 @group(0) @binding(4) var<storage,read_write> sums:array<vec4f>;
 @group(0) @binding(5) var<storage,read_write> pixels:array<Pixel>;
 
+// A fixed ray keeps its exact result until an edit can reach it. The
+// bounds cover additions and removals all the way to the last hit,
+// including misses and the four independent ground-light samples.
+fn expiry(q:vec2u,frame:u32)->u32 {
+  if(assembly || !inMotion()){return 0u;}
+  let end=u32(v.reuse.x);
+  if(v.reuse.y<.5){return end;}
+  // Stagger renewals so a single full redraw never renews all at once.
+  let phase=((q.x>>4u)+7u*(q.y>>4u))%17u;
+  return min(end,frame+(phase+17u-frame%17u)%17u);
+}
+fn validThrough(valid:u32,o:vec3f,d:vec3f,limit:f32)->u32 {
+  if(assembly || valid==0u || v.reuse.y<.5){return valid;}
+  let inv=1./select(d,vec3f(1.e-12),abs(d)<vec3f(1.e-12));
+  let x0=(v.lx-o.x)*inv.x;
+  let x1=(v.hx-o.x)*inv.x;
+  let y0=(v.ly-o.y)*inv.y;
+  let y1=(v.hy-o.y)*inv.y;
+  let z0=(v.lz-o.z)*inv.z;
+  let z1=(v.hz-o.z)*inv.z;
+  let stop=min(min(max(x0,x1),vec4f(limit)),min(max(y0,y1),max(z0,z1)));
+  let start=max(max(min(x0,x1),vec4f(0.)),max(min(y0,y1),min(z0,z1)));
+  return select(valid,0u,any(start<=stop*1.000002));
+}
+
 // A matte shadow catcher is visible only to primary rays. The area of
 // the light and the apparent distance of the hit control the penumbra.
-fn shadow(o:vec3f,d:vec3f,u:vec2f)->f32 {
+fn shadow(o:vec3f,d:vec3f,u:vec2f,valid:ptr<function,u32>)->f32 {
   if(v.floor.w<.5 || d.z>=-.001){return 0.;}
   let t=(v.floor.z-o.z)/d.z;
   if(t<0.){return 0.;}
@@ -359,7 +384,9 @@ fn shadow(o:vec3f,d:vec3f,u:vec2f)->f32 {
     return fade*(.765*(1.-smoothstep(.095,.84,hit.t))+.222*exp(-hit.t*59.));
   }
   let ray=normalize(vec3f(s+vec2f(-.24,-.13),1.));
-  let h=contact(ground,ray,.008*v.center.w,660.*v.center.w).t/v.center.w;
+  let dist=contact(ground,ray,.008*v.center.w,660.*v.center.w).t;
+  *valid=validThrough(*valid,ground,ray,dist+.008*v.center.w);
+  let h=dist/v.center.w;
   let direct=.56*(1.-smoothstep(220.,565.,h))+.235*exp(-.044*h);
   let soft=.103*(1.-smoothstep(55.,335.,h))+.60*exp(-.038*h);
   return select(direct,soft,v.sample.w>.5)*smoothstep(.01,.22,-d.z);
@@ -372,6 +399,13 @@ fn shadow(o:vec3f,d:vec3f,u:vec2f)->f32 {
   let dims=(vec2u(v.screen.xy)+3u)/4u;
   if(any(gid.xy>=dims)){return;}
   let idx=gid.y*dims.x+gid.x;
+  // The final quarter-size plane stores the expiry of the entire sum.
+  // Replay frames are bounded by 10 million, exactly representable here.
+  let slot=(dims.x+u32(v.screen.x))*dims.y+idx;
+  let cache=!assembly && inMotion();
+  let frame=u32(v.scene.x);
+  if(cache && v.scene.w>.5 && shadows[slot]>=v.scene.x){return;}
+  var valid=expiry(gid.xy,frame);
   let xy=vec2f(gid.xy)*4.+2.;
   let off=(xy-v.screen.xy*.5+principal())*v.screen.z;
   let dp=v.right.xyz*off.x-v.up.xyz*off.y;
@@ -391,9 +425,10 @@ fn shadow(o:vec3f,d:vec3f,u:vec2f)->f32 {
       let cell=(gid.x&1u)+2u*(gid.y&1u)+4u*((gid.x>>1u)&1u)+8u*((gid.y>>1u)&1u);
       j+=cell*4u;
     }
-    sum+=shadow(o,d,sequence(seed,j,0u));
+    sum+=shadow(o,d,sequence(seed,j,0u),&valid);
   }
   shadows[idx]=sum;
+  if(cache){shadows[slot]=f32(valid);}
 }
 
 
@@ -434,13 +469,7 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
   let cache=!assembly && inMotion();
   let frame=u32(v.scene.x);
   if(cache && v.scene.w>.5 && pixels[idx].shade>=frame){return;}
-  var valid=select(0u,u32(v.reuse.x),cache);
-  // Stagger renewals across 16 x 16 tiles. An entire image certified
-  // at once would otherwise cause a full-frame trace every 17 frames.
-  if(valid!=0u && v.reuse.y>.5) {
-    let phase=((gid.x>>4u)+7u*(gid.y>>4u))%17u;
-    valid=min(valid,frame+(phase+17u-frame%17u)%17u);
-  }
+  var valid=expiry(gid.xy,frame);
   let sample=u32(v.sample.x);
   let eps=.0018*v.center.w;
   let far=v.eye.w;
@@ -462,20 +491,10 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
   var diffuse=false;
   for(var step=0u;step<12u;step++){
     let hit=contact(o,d,eps,far);
-    if(!assembly && valid!=0u && v.reuse.y>.5) {
-      // Includes misses towards the environment and secondary rays.
-      let inv=1./select(d,vec3f(1.e-12),abs(d)<vec3f(1.e-12));
-      let x0=(v.lx-o.x)*inv.x;
-      let x1=(v.hx-o.x)*inv.x;
-      let y0=(v.ly-o.y)*inv.y;
-      let y1=(v.hy-o.y)*inv.y;
-      let z0=(v.lz-o.z)*inv.z;
-      let z1=(v.hz-o.z)*inv.z;
-      let stop=min(min(max(x0,x1),vec4f(hit.t+eps)),min(max(y0,y1),max(z0,z1)));
-      let start=max(max(min(x0,x1),vec4f(0.)),max(min(y0,y1),min(z0,z1)));
-      if(any(start<=stop*1.000002)){valid=0u;}
+    if(cache){
+      valid=validThrough(valid,o,d,hit.t+eps);
+      pi.shade=valid;
     }
-    if(cache){pi.shade=valid;}
     if(hit.t>=far){
       if(step==0u){
         pixels[idx]=pi;
@@ -483,7 +502,7 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
         return;
       }
       if(straight){
-        let through=throughput*background(d,xy/v.screen.xy,shadow(o,d,sequence(p,sample,step)));
+        let through=throughput*background(d,xy/v.screen.xy,shadow(o,d,sequence(p,sample,step),&valid));
         pi.shade=behindGlass(pi.shade,through);
         light+=through;
       }else{

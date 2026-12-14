@@ -18,7 +18,7 @@ function octahedral(nx, ny, nz) {
 // The leaves point into the reordered face references, shared between
 // assemblies and replays. Interior links here are local binary child IDs.
 // pack() converts them to GPU addresses after collapsing the tree.
-function hierarchy(centre, low, high, order, faces, firstFace, firstNode) {
+function hierarchy(centre, low, high, order, firstFace, firstNode) {
   const nf = order.length;
   const keys = nf > 2_000_000 ? spatialOrder(centre, order) : null;
   const LEAF = keys ? 5 : 3;
@@ -28,7 +28,7 @@ function hierarchy(centre, low, high, order, faces, firstFace, firstNode) {
   const leftArea = new Float64Array(BINS);
   // A leaf is encoded as (count << 24) | firstTriangle. An interior
   // link names the first of two adjacent children.
-  let nodes = new Float32Array(8 * Math.ceil(nf * 0.72 + 1024));
+  let nodes = new Float32Array(8 * Math.ceil(nf * (keys ? 0.72 : 1) + 1024));
   let links = new Uint32Array(nodes.buffer);
   let next = 1,
     rootArea = 0,
@@ -168,7 +168,7 @@ function hierarchy(centre, low, high, order, faces, firstFace, firstNode) {
     }
     // Even a pathological, badly skewed split must fit the shader's stack
     // without dropping triangles from the last leaf.
-    const capacity = LEAF * 2 ** (DEPTH - depth - 1);
+    const capacity = LEAF << (DEPTH - depth - 1);
     if (pivot === begin || pivot === end || Math.max(pivot - begin, end - pivot) > capacity)
       pivot = (begin + end) >>> 1;
     const left = next,
@@ -196,12 +196,7 @@ function hierarchy(centre, low, high, order, faces, firstFace, firstNode) {
   // a pathological shader workload or truncating the intersection search.
   if (!(rootArea > 0) || !Number.isFinite(work) || work / rootArea > 800) return null;
 
-  const triangles = new Uint32Array(nf * 4);
-  for (let j = 0; j < nf; ++j) {
-    const i = order[j] * 4;
-    for (let k = 0; k < 4; ++k) triangles[4 * j + k] = faces[i + k];
-  }
-  return { triangles, ...pack(nodes, links, next, firstNode) };
+  return pack(nodes, links, next, firstNode);
 }
 
 // Collapse two binary levels per step. A maximum of 14 levels, with
@@ -486,17 +481,20 @@ function meshTree(group, range, offsets, limit, budget) {
     low,
     high,
     order.subarray(0, total),
-    faces,
     firstFace,
     offsets.bounds / 32,
   );
   if (!tree) throw new RangeError("Overlapping Studio geometry");
+  // Reorder faces and vertices in the same pass. Keep each normal
+  // paired with its vertex, including split normals on a sharp edge.
   const compact = new Uint32Array(v * 4);
+  const triangles = new Uint32Array(total * 4);
   const map = new Uint32Array(v);
   let next = 0;
-  for (let i = 0; i < tree.triangles.length; i += 4)
-    for (let j = i; j < i + 3; ++j) {
-      const old = tree.triangles[j] - firstVertex;
+  for (let i = 0; i < total; i++) {
+    const face = order[i] * 4;
+    for (let j = 0; j < 3; ++j) {
+      const old = faces[face + j] - firstVertex;
       if (!map[old]) {
         const at = next * 4,
           src = old * 4;
@@ -506,9 +504,11 @@ function meshTree(group, range, offsets, limit, budget) {
         compact[at + 3] = bits[src + 3];
         map[old] = ++next;
       }
-      tree.triangles[j] = firstVertex + map[old] - 1;
+      triangles[4 * i + j] = firstVertex + map[old] - 1;
     }
-  return { points: new Float32Array(compact.buffer), times, events, inputs: nf, ...tree };
+    triangles[4 * i + 3] = faces[face + 3];
+  }
+  return { points: new Float32Array(compact.buffer), times, events, inputs: nf, triangles, ...tree };
 }
 
 export function buildBank(plan, layout, limit) {

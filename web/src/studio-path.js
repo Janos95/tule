@@ -281,7 +281,8 @@ export class StudioPath {
     this.finishSet = group(d, this.finish, { ...this.shared, 6: this.light.createView(), 7: this.empty.createView() });
     this.expandSet = group(d, this.expand, { ...this.shared, 6: this.empty.createView(), 7: this.light.createView() });
     this.shadows = d.createBuffer({
-      size: (Math.ceil(width / 4) + width) * Math.ceil(height / 4) * 4,
+      // Ground sum, horizontal blur and expiry for the four shadow rays.
+      size: (2 * Math.ceil(width / 4) + width) * Math.ceil(height / 4) * 4,
       usage: GPUBufferUsage.STORAGE,
     });
     this.blurSet = group(d, this.blur, { 0: { buffer: this.uniform }, 9: { buffer: this.shadows } });
