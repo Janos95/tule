@@ -108,7 +108,7 @@ export class StudioGPU {
       this.frame = frame;
       this.triangles = pages.reduce((n, p) => n + (this.index.visible[p.body] ? p.count : 0), 0);
     }
-    this.camera(view, ...this.path.motion.size(this.fullWidth, this.fullHeight));
+    this.camera(view, ...this.path.replaySize(this.fullWidth, this.fullHeight, frame));
     this.path.moving(this.plan?.future[frame - this.plan.first]);
     this.traced = true;
     this.samples = 1;

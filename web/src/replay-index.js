@@ -100,15 +100,21 @@ export function changePlan(meta, clip, w, roots) {
     prev = next;
     next = old;
   }
-  // Four edit regions in parallel. When many bodies move together a
-  // fresh sample costs less than predicting the visible changes.
+  // The shader tests four regions in parallel. If a fifth body moves,
+  // shorten the prediction to the frame just before that change. A table
+  // rotation should not cause 16 full redraws during the preceding cut.
   if (edits.size > 64) return null;
+  const bodies = Array.from(edits.values(), (times) => ({ times, next: n }));
   const future = [];
   const fixed = new Float32Array(24);
   let nextEdit = n;
   for (let i = n - 1; i >= 0; i--) {
-    if (changed[i + 1]) nextEdit = i + 1;
-    const last = Math.min(i + 16, n - 1);
+    if (changed[i + 1]) {
+      nextEdit = i + 1;
+      for (const b of bodies) if (b.times[nextEdit]) b.next = nextEdit;
+      if (bodies.length > 4) bodies.sort((a, b) => a.next - b.next);
+    }
+    const last = Math.min(i + 16, (bodies[4]?.next ?? n) - 1);
     // The whole scene stays still. Expire exactly before its next edit
     // or at the buffer boundary, whichever comes first.
     if (nextEdit > last) {
@@ -117,10 +123,10 @@ export function changePlan(meta, clip, w, roots) {
     }
     const bounds = new Float32Array(24);
     let lane = 0;
-    for (const times of edits.values()) {
+    for (const { times, next } of bodies) {
+      if (next > last) continue;
       const box = empty();
-      for (let j = i + 1; j <= last; j++) if (times[j]) include(box, times[j]);
-      if (box[0] > box[3]) continue;
+      for (let j = next; j <= last; j++) if (times[j]) include(box, times[j]);
       if (lane === 4 || !box.every(Number.isFinite)) {
         lane = 5;
         break;

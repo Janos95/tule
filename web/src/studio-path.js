@@ -122,10 +122,19 @@ export function uploadMaterials(device, values) {
 export class MotionBudget {
   constructor() {
     this.pixels = 960 * 540;
+    this.full = this.pixels;
     this.recent = [];
   }
 
-  size(w, h) {
+  size(w, h, refresh = false) {
+    // Reusing rays during a local edit can support a larger grid than
+    // rotating the entire assembly. Size the first full trace in advance.
+    if (refresh && this.pixels > 1.15 * this.full) {
+      // A buffer resize can inflate the first timing. Limit its effect
+      // to a single step and let subsequent completions refine the budget.
+      this.pixels = Math.max(this.full, this.pixels * 0.65);
+      this.recent.length = 0;
+    }
     const scale = Math.min(1, Math.sqrt(this.pixels / (w * h)));
     return [Math.max(1, Math.round(scale * w)), Math.max(1, Math.round(scale * h))];
   }
@@ -141,8 +150,12 @@ export class MotionBudget {
     }
   }
 
-  observe(ms) {
+  observe(ms, fullArea = 0) {
     if (!Number.isFinite(ms) || ms <= 0) return;
+    if (fullArea && ms < 55) {
+      const target = Math.max(512 * 288, Math.min(1380 * 776, (14 * fullArea) / ms));
+      this.full += 0.3 * (target - this.full);
+    }
     const a = this.recent;
     a.push(ms);
     if (a.length < 5) return;
@@ -349,6 +362,11 @@ export class StudioPath {
     p[41] = index.count;
   }
 
+  replaySize(width, height, frame) {
+    const prev = this.previous;
+    return this.motion.size(width, height, prev?.reuse && prev.through < frame);
+  }
+
   moving(region) {
     const t = performance.now();
     const p = this.params;
@@ -361,6 +379,7 @@ export class StudioPath {
       p[43] = +(
         prev?.set === this.set &&
         prev.frame < p[40] &&
+        prev.through >= p[40] &&
         prev.bounces === this.bounces &&
         view.every((x, i) => x === prev.view[i])
       );
@@ -383,18 +402,21 @@ export class StudioPath {
         bounces: this.bounces,
         denoise: this.denoise,
         fixedUntil: region.any ? p[40] : region.through,
+        through: region.through,
+        reuse: !!p[43],
       };
     } else {
       p[43] = 0;
       p[36] = 0;
       this.previous = null;
     }
+    const fullArea = region && !p[43] ? p[16] * p[17] : 0;
     this.draw(0, true, true, true);
     this.inFlight++;
     this.device.queue.onSubmittedWorkDone().then(
       () => {
         this.inFlight--;
-        this.motion.observe(performance.now() - t);
+        this.motion.observe(performance.now() - t, fullArea);
       },
       () => {
         this.inFlight--;

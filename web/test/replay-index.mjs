@@ -222,6 +222,51 @@ test("a static interval reuses samples exactly until the next change or window b
   assert.equal(future.length, 100);
 });
 
+test("a table rotation expires earlier paths at the rotation, without losing the preceding cuts", () => {
+  const m = { ...meta, window: 32, bodies: Array.from({ length: 6 }, () => ({})) };
+  const face = Float32Array.of(-1, -1, -1, 0, 1, 1, 1, 0);
+  const table = Float32Array.of(-100, -100, -100, 0, 100, 100, 100, 0);
+  const roots = m.bodies.map((_, body) => ({
+    body,
+    box: table,
+    events: new Map([
+      [19, table],
+      [20, table],
+    ]),
+  }));
+  roots[0].events.set(8, face);
+  roots[0].events.set(17, face);
+  roots[1].events.set(16, face);
+  const { future } = changePlan(m, null, 0, roots);
+  assert.equal(future[0].through, 16);
+  assert.equal(future[3].through, 18);
+  assert.equal(future[3].any, true);
+  assert(future[3].bounds[12] < 2);
+  assert.equal(future[17].through, 18);
+  assert.equal(future[17].any, false);
+  assert.equal(future[18].through, 18);
+  assert.equal(future[19].through, 19);
+  assert.equal(future[20].through, 31);
+});
+
+test("the fifth distinct body limits lookahead even with one edit per frame", () => {
+  const m = { ...meta, window: 32, bodies: Array.from({ length: 6 }, () => ({})) };
+  const roots = m.bodies.map((_, body) => {
+    const x = body * 10;
+    const box = Float32Array.of(x, 0, 0, 0, x + 1, 1, 1, 0);
+    return { body, box, events: new Map([[6 - body, box]]) };
+  });
+  const { future } = changePlan(m, null, 0, roots);
+  assert.equal(future[0].through, 4);
+  assert.deepEqual(
+    Array.from(future[0].bounds.slice(0, 4), Math.round).sort((a, b) => a - b),
+    [20, 30, 40, 50],
+  );
+  assert.equal(future[1].through, 5);
+  assert.equal(future[2].through, 18);
+  assert.equal(future[6].any, false);
+});
+
 test("a moving or hidden body's old and new world extents are both invalidated", () => {
   const poses = new Float32Array(121);
   const clip = { kind: "motion", first: 10, frames: 10, poses };

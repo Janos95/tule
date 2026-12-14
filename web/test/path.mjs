@@ -26,6 +26,27 @@ test("motion adapts to sustained GPU load, ignores spikes and respects viewport 
   assert.deepEqual(budget.size(1920, 1080), [512, 288]);
 });
 
+test("a replay anticipates a full redraw only when the last reusable frame expires", () => {
+  const motion = new MotionBudget();
+  const path = Object.assign(Object.create(StudioPath.prototype), { motion });
+  for (let i = 0; i < 25; i++) motion.observe(7);
+  const large = motion.size(1920, 1080);
+  assert.deepEqual(large, [1380, 776]);
+  path.previous = { through: 17, reuse: true };
+  assert.deepEqual(path.replaySize(1920, 1080, 17), large);
+  const [w, h] = path.replaySize(1920, 1080, 18);
+  assert(w >= 1100 && w < 1200);
+  assert.deepEqual(motion.size(1920, 1080), [w, h]);
+  assert.equal(motion.recent.length, 0);
+  for (let i = 0; i < 24; i++) motion.observe(7, 1280 * 720);
+  assert.deepEqual(path.replaySize(1920, 1080, 18), large);
+  for (let i = 0; i < 24; i++) motion.observe(14, 600 * 338);
+  path.previous.reuse = false;
+  assert.deepEqual(path.replaySize(1920, 1080, 19), large);
+  path.previous.reuse = true;
+  assert.deepEqual(path.replaySize(480, 270, 19), [480, 270]);
+});
+
 test("nonuniform and reflected transforms preserve ray distance and local coordinates", () => {
   const poses = new Float32Array(24);
   for (const m of [
