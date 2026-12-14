@@ -57,6 +57,20 @@ export async function indexOfReplay(buffer) {
   return m;
 }
 
+// A count every 128 births or deaths lets Studio report a frame's
+// visible triangle count without building a second mesh on the CPU.
+const RANK_BITS = 7;
+function liveRanks(events) {
+  const ranks = new Uint32Array((events.length >>> RANK_BITS) + 1);
+  const mask = (1 << RANK_BITS) - 1;
+  let n = 0;
+  for (let i = 0; i < events.length; ++i) {
+    n += events[i] & 1 ? -1 : 1;
+    if ((i & mask) === mask) ranks[(i + 1) >>> RANK_BITS] = n;
+  }
+  return ranks;
+}
+
 export async function decodePacket(buffer, limits) {
   const bytes = await inflate(buffer);
   check(bytes.length >= 16);
@@ -110,7 +124,7 @@ export async function decodePacket(buffer, limits) {
   // The event index doubles as the face id plus a birth/death bit.
   if (events.length < 2048) events.sort((i,j) => life[i]-life[j]);
   else events = radixOrder(life, events, stop);
-  return { kind: "mesh", first, stop, body, vertices, indices, life, events };
+  return { kind: "mesh", first, stop, body, vertices, indices, life, events, ranks: liveRanks(events) };
 }
 
 export function upperBound(a, t, value = (v) => v[0]) {
@@ -131,16 +145,19 @@ export class Faces {
     this.frame = -1;
     this.version = 0;
     this.cursor = 0;
-    const count = this.indices.length / 3;
-    if (packet.life) {
-      this.live = new Uint32Array(this.indices.length);
-      this.bySlot = new Uint32Array(count);
-      this.byFace = new Uint32Array(count);
-      this.count = 0;
-    } else {
-      this.live = this.indices;
-      this.count = count;
-    }
+    this.live = this.life ? null : this.indices;
+    this.count = this.life ? 0 : this.indices.length / 3;
+  }
+
+  countAt(t) {
+    if (t < this.first || t >= this.stop) return 0;
+    if (!this.life) return this.indices.length / 3;
+    const end = upperBound(this.events, t, (i) => this.life[i]);
+    const block = end >>> RANK_BITS;
+    const ranks = (this.ranks ??= liveRanks(this.events));
+    let n = ranks[block];
+    for (let i = block << RANK_BITS; i < end; ++i) n += this.events[i] & 1 ? -1 : 1;
+    return n;
   }
 
   write(slot, face) {
@@ -168,6 +185,12 @@ export class Faces {
       return;
     }
     if (this.frame === t) return;
+    // Only the ordinary viewer needs a compact, mutable draw list.
+    if (!this.live) {
+      this.live = new Uint32Array(this.indices.length);
+      this.bySlot = new Uint32Array(this.indices.length / 3);
+      this.byFace = new Uint32Array(this.indices.length / 3);
+    }
     this.lo = Infinity;
     this.hi = 0;
     if (this.frame < 0 || Math.abs(this.frame - t) > 80) {

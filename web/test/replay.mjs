@@ -224,6 +224,15 @@ test("large packets retain stable event IDs across radix boundaries and coincide
     const result = await decodePacket(packet({life,frames}), {...limits,frames});
     const order = Uint32Array.from(life, (_,i) => i).sort((i,j) => life[i]-life[j]);
     assert.deepEqual(result.events, order);
+    const page = new Faces(result);
+    const at = [0, 1, 8, 23, frames - 1, frames, 17, 4];
+    const counts = at.map((t) => page.countAt(t));
+    assert.equal(page.live, null);
+    for (const [i, t] of at.entries()) {
+      page.seek(t);
+      assert.equal(page.count, counts[i]);
+      assert.equal(page.countAt(t), counts[i]);
+    }
   }
 });
 
@@ -233,6 +242,7 @@ test("lifetimes are half open with simultaneous births and deaths, including bac
     f.seek(t);
     const expected=[];
     for(let i=0;i<f.life.length;i+=2)if(f.life[i]<=t&&t<f.life[i+1])expected.push(i/2);
+    assert.equal(f.countAt(t),expected.length);
     assert.deepEqual([...f.bySlot.subarray(0,f.count)].sort(),expected);
   }
   const fixed=new Faces(await decodePacket(packet({life:[]}),limits));
@@ -248,7 +258,7 @@ test("the changed index range is sufficient to update a device buffer after arbi
   for(let i=0;i<life.length;i+=2){life[i]=rand(180);life[i+1]=life[i]+1+rand(78);}
   const events=Uint32Array.from(life,(_,i)=>i).sort((a,b)=>life[a]-life[b]);
   const f=new Faces({indices:Uint32Array.from({length:n*3},(_,i)=>i),events,life});
-  const gpu=new Uint32Array(f.live.length);
+  const gpu=new Uint32Array(f.indices.length);
   let version=0,t=0;
   for(let step=0;step<750;step++){
     t=step%61===0?rand(256):(256+t+rand(9)-4)%256;

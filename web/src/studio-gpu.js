@@ -1,4 +1,4 @@
-import { SceneIndex } from "./studio-index.js";
+import { SceneIndex, preparedRoots } from "./studio-index.js";
 import { replayPlan, changePlan } from "./replay-index.js";
 import { createPath, StudioFrame, uploadMaterials, studioDevice, STUDIO_DELAY } from "./studio-path.js";
 
@@ -73,14 +73,18 @@ export class StudioGPU {
   async prepare(block, background = false) {
     const plan = replayPlan(this.meta, block.pages, block.w, this.key);
     const result = await this.index.prepare(plan.base, plan.tail, background);
-    return { result, key: plan.key, motion: block.motion, w: block.w };
+    // Build the visibility schedule during prefetch, not on the first
+    // display tick of the new geometry window.
+    const roots = preparedRoots(result, this.index.active);
+    const edits = changePlan(this.meta, block.motion, block.w, roots);
+    return { result, key: plan.key, edits };
   }
 
-  activate({ result, key, motion, w }) {
+  activate({ result, key, edits }) {
     if (!result.primary && !result.resident && key !== this.key) throw new Error("Stale Studio index");
     this.index.activate(result);
     this.key = key;
-    this.plan = changePlan(this.meta, motion, w, this.index.active.roots);
+    this.plan = edits;
     this.frame = -1;
   }
 
@@ -106,7 +110,7 @@ export class StudioGPU {
     if (frame !== this.frame) {
       this.index.update(poses);
       this.frame = frame;
-      this.triangles = pages.reduce((n, p) => n + (this.index.visible[p.body] ? p.count : 0), 0);
+      this.triangles = pages.reduce((n, p) => n + (this.index.visible[p.body] ? p.countAt(frame) : 0), 0);
     }
     this.camera(view, ...this.path.replaySize(this.fullWidth, this.fullHeight, frame));
     this.path.moving(this.plan?.future[frame - this.plan.first]);

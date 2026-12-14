@@ -281,7 +281,7 @@ test("a moving or hidden body's old and new world extents are both invalidated",
   assert.equal(future[2].any, false);
 });
 
-test("prefetch, cancellation during upload and stale swap keep the live scene intact", async (t) => {
+function mockWorker(t) {
   const saved = globalThis.Worker;
   let open = 0;
   globalThis.Worker = class {
@@ -308,6 +308,46 @@ test("prefetch, cancellation during upload and stale swap keep the live scene in
     if (saved) globalThis.Worker = saved;
     else delete globalThis.Worker;
   });
+  return () => open;
+}
+
+test("staged edits preserve the live tail until activation, including growth and cancellation", async (t) => {
+  const open = mockWorker(t);
+  const d = mockDevice(t);
+  const index = new SceneIndex(d, 2);
+  const stock = mesh(0, 9);
+  const first = replayPlan(meta, [stock, mesh(1, 7, 0, 10)], 0);
+  index.activate(buildIndex({ ...first, layout: index.layout, limit }));
+  const before = contents(index);
+  const plan = () => replayPlan(meta, [stock, mesh(0, 10, 10, 19), mesh(1, 22600, 12, 20)], 1, first.key);
+  const load = () => index.prepare(null, plan().tail, true);
+  const a = await load();
+  assert.equal(open(), 0);
+  assert.deepEqual(contents(index), before);
+  const transfer = Object.values(a.changes.scene);
+  assert.equal(transfer.length, 4);
+  const b = await load();
+  assert(transfer.every((x) => x.destroyed));
+  assert.throws(() => index.activate(a), /Stale/);
+  assert.deepEqual(contents(index), before);
+  const calls = d.writes.length;
+  index.activate(b);
+  assert.equal(d.writes.length, calls);
+  assert(Object.values(b.changes.scene).every((x) => x.destroyed));
+  const fresh = new SceneIndex(d, 2);
+  fresh.activate(buildIndex({ base: first.base, tail: plan().tail, layout: index.layout, limit }));
+  assert.deepEqual(contents(index), contents(fresh));
+  for (const [k,buffer] of Object.entries(index.scene)) {
+    const n = fresh.scene[k].size;
+    assert.deepEqual(buffer.data.slice(0, n), fresh.scene[k].data.slice(0, buffer.size));
+  }
+  assert.throws(() => index.activate(b), /Stale/);
+  index.dispose();
+  fresh.dispose();
+});
+
+test("prefetch, cancellation during upload and stale swap keep the live scene intact", async (t) => {
+  const open = mockWorker(t);
   const d = mockDevice(t);
   d.limits.maxStorageBufferBindingSize = 16 << 20;
   const index = new SceneIndex(d, 2);
@@ -340,6 +380,6 @@ test("prefetch, cancellation during upload and stale swap keep the live scene in
   index.activate(await index.prepare(next.base, null, true));
   assert(before.points.destroyed);
   assert.equal(contents(index).length, 13);
-  assert.equal(open, 0);
+  assert.equal(open(), 0);
   index.dispose();
 });

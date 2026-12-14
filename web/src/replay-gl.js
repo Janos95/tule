@@ -111,7 +111,7 @@ export class ReplayGL {
     return obj;
   }
 
-  render(view,pages,poses) {
+  render(view,pages,poses,frame) {
     const {width,target,up,eye}=view;
     const c=this.camera,h=width*this.height/this.width;
     c.up.fromArray(up); c.position.fromArray(target).addScaledVector(new THREE.Vector3(...eye),this.radius*6);
@@ -120,7 +120,10 @@ export class ReplayGL {
     c.updateProjectionMatrix();
     let total=0;
     for(const m of this.cache.values())m.visible=false;
-    for(const p of pages) if(poses[p.body]&&p.count){
+    for(const p of pages){
+      if(!poses[p.body])continue;
+      p.seek(frame);
+      if(!p.count)continue;
       const m=this.mesh(p);
       m.matrix.set(...poses[p.body],0,0,0,1);
       m.matrixWorldNeedsUpdate=true;m.visible=true;

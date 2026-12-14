@@ -98,6 +98,12 @@ try {
       });
       assert(regular,"Capture immediately after leaving Studio must wait for the regular view");
       await page.waitForFunction(() => !tule.studio().studio && tule.studio().settled);
+      // Studio uses a small event index. WebGL expands the actual live
+      // faces on first use, and must see exactly the same surfaces.
+      const visible = await page.evaluate(() => tule.replay());
+      assert.equal(visible.kind, "WebGL 2");
+      assert.equal(visible.frame, state.frame);
+      assert.equal(visible.triangles, state.triangles);
       const first = await page.evaluate(async () => {
         tule.studio(true);
         const png = await tule.captureStudio();

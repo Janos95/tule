@@ -132,6 +132,13 @@ function free(buffers) {
   for (const b of Object.values(buffers ?? {})) b.destroy();
 }
 
+// Use the same roots to predict upcoming edits and to activate the scene.
+export function preparedRoots({ resident, primary, changes }, active) {
+  if (resident) return resident.roots;
+  const fixed = primary ?? active.base;
+  return changes ? [...fixed.roots, ...changes.roots] : fixed.roots;
+}
+
 // The worker writes offsets in bytes at the outer boundary. Shader indices
 // are elements. Reserve space for edits, growing by device copy if necessary.
 function upload(device, { primary, changes }, previous, writes) {
@@ -156,9 +163,17 @@ function upload(device, { primary, changes }, previous, writes) {
         copy.copyBufferToBuffer(old[key], 0, buffers[key], 0, fixed.offsets[key]);
       }
     }
+    // Prefetched edits already live on the device. A single submission
+    // swaps the tail after the last draw that reads the old contents.
+    if (changes?.scene) {
+      for (const [key, buffer] of Object.entries(changes.scene)) {
+        copy ??= device.createCommandEncoder();
+        copy.copyBufferToBuffer(buffer, 0, buffers[key], fixed.offsets[key], buffer.size);
+      }
+    }
     if (copy) device.queue.submit([copy.finish()]);
     for (const bank of [primary, changes]) {
-      if (!bank) continue;
+      if (!bank || bank.scene) continue;
       for (const chunk of bank.chunks) {
         for (const [key, array] of Object.entries(chunk.arrays)) {
           if (!array.byteLength) continue;
@@ -175,7 +190,7 @@ function upload(device, { primary, changes }, previous, writes) {
   return {
     scene: buffers,
     base: { roots: fixed.roots, offsets: fixed.offsets },
-    roots: [...fixed.roots, ...(changes?.roots ?? [])],
+    roots: preparedRoots({ primary, changes }, previous),
   };
 }
 
@@ -264,8 +279,26 @@ export class SceneIndex {
         else worker.postMessage(input);
       });
       signal.throwIfAborted();
-      if (!background || !result.primary) return result;
+      if (!background) return result;
       const writes = [];
+      if (!result.primary) {
+        // A rolling edit window shares its base with the active scene.
+        // Upload only the edits, leaving both the base and the visible
+        // tail untouched until activation. The worker uses final offsets.
+        const { roots, offsets, chunks } = result.changes;
+        const changes = (this.staged = { roots, offsets, scene: {} });
+        for (const key of Object.keys(sizes)) {
+          const size = offsets[key] - layout[key];
+          if (!size) continue;
+          const buffer = (changes.scene[key] = createBuffer(this.device, size));
+          for (const chunk of chunks) {
+            writes.push({ buffer, offset: chunk.offsets[key] - layout[key], array: chunk.arrays[key] });
+          }
+        }
+        await stageWrites(this.device.queue, writes, signal);
+        signal.throwIfAborted();
+        return { changes };
+      }
       const resident = (this.staged = upload(this.device, result, null, writes));
       await stageWrites(this.device.queue, writes, signal);
       signal.throwIfAborted();
@@ -279,12 +312,19 @@ export class SceneIndex {
     }
   }
   activate(result) {
+    const staged = result.resident || (result.changes?.scene && result.changes);
+    if (staged && staged !== this.staged) throw new Error("Stale prefetched scene");
     if (result.resident) {
-      if (result.resident !== this.staged) throw new Error("Stale prefetched scene");
       free(this.scene);
       this.active = this.staged;
       this.staged = null;
-    } else this.active = upload(this.device, result, this.active);
+    } else {
+      try {
+        this.active = upload(this.device, result, this.active);
+      } finally {
+        if (staged) this.abort();
+      }
+    }
     this.scene = this.active.scene;
   }
   update(poses) {
