@@ -1,5 +1,50 @@
 import { Faces } from "./replay-codec.js";
 
+function delay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const cancel = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort",cancel);
+      resolve();
+    },ms);
+    signal.addEventListener("abort",cancel,{once:true});
+  });
+}
+
+// Windows can span thousands of individual transfers over a long session.
+// Retry the one missing packet, retaining completed ones and the last frame.
+// Never retry access errors, an invalid index, or decoder failures.
+export async function readPacket(read, id, signal, bytes, wait = delay) {
+  const delays = [250, 900, 2400];
+  for (let attempt=0; ; attempt++) {
+    signal.throwIfAborted();
+    const abort = new AbortController();
+    const cancel = () => abort.abort(signal.reason);
+    signal.addEventListener("abort",cancel,{once:true});
+    const timer = setTimeout(() => abort.abort(),45000);
+    try {
+      const data = await read(id, abort.signal);
+      signal.throwIfAborted();
+      if (data.byteLength !== bytes) {
+        throw Object.assign(new Error("geometry packet has the wrong length"),{shortRead:data.byteLength < bytes});
+      }
+      return data;
+    } catch (err) {
+      signal.throwIfAborted();
+      const status = err.status;
+      if (!(abort.signal.aborted || err.shortRead || err instanceof TypeError ||
+            status === 408 || status === 429 || status >= 500 && status < 600)) throw err;
+      if (attempt === delays.length) {
+        throw Object.assign(new Error("The geometry download was interrupted", {cause:err}),{retryable:true});
+      }
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort",cancel);
+    }
+    await wait(delays[attempt],signal);
+  }
+}
+
 // The recording's windows are seek checkpoints, not copies of the whole
 // mesh. Keep the current window while preparing the next one. An aborted
 // seek can share all packets that are still needed with its replacement.
@@ -51,10 +96,9 @@ export class PacketStream {
   async load(item) {
     const {id,abort:{signal}} = item;
     if (this.failure) throw this.failure;
-    const source = await this.read(id,signal);
+    const source = await readPacket(this.read,id,signal,this.m.sizes[id]);
     if (signal.aborted) throw new DOMException("seek cancelled","AbortError");
     if (this.failure) throw this.failure;
-    if (source.byteLength !== this.m.sizes[id]) throw new Error("geometry packet has the wrong length");
     this.bytes += source.byteLength;
     const data = await new Promise((resolve,reject) => {
       const token = ++this.serial;

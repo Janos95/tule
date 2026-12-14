@@ -1023,7 +1023,11 @@ async function showPage(o, v) {
         const path = "/replays/" + archive + "/" + id;
         const r = shareToken ? await fetch("/api/share/" + shareToken + path, { signal }) :
           await auth.api("/api/projects/" + project + path, { signal });
-        if (!r.ok) throw new Error("This link no longer has access to that replay");
+        if (!r.ok) {
+          const denied = [401,403,404,410].includes(r.status);
+          const message = denied ? "This link no longer has access to that replay" : "Couldn't download geometry";
+          throw Object.assign(new Error(message), { status: r.status });
+        }
         return r.arrayBuffer();
       }
       const f = files.get("p" + String(id).padStart(6, "0") + ".tgd");

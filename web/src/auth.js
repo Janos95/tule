@@ -52,7 +52,7 @@ export const auth = {
       } catch {
         // not JSON
       }
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), { status: r.status });
     }
     return r;
   },

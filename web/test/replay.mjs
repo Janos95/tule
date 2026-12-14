@@ -4,6 +4,52 @@ import { gzipSync } from "node:zlib";
 import { indexOfReplay, decodePacket, placements, Faces } from "../src/replay-codec.js";
 import { buildReplayScene } from "../src/studio-worker.js";
 import { ReplayLayer } from "../src/replay-layer.js";
+import { readPacket } from "../src/replay-stream.js";
+
+test("packet retries preserve the requested id through a dropped, incomplete or busy response",async()=>{
+  const responses=[new TypeError("connection failed"),new ArrayBuffer(2),Object.assign(new Error(),{status:503}),new ArrayBuffer(5)];
+  const waits=[];
+  const answer=await readPacket(async(id,signal)=>{
+    assert.equal(id,9);
+    assert.equal(signal.aborted,false);
+    const item=responses.shift();
+    if(item instanceof Error)throw item;
+    return item;
+  },9,new AbortController().signal,5,async ms=>waits.push(ms));
+  assert.equal(answer.byteLength,5);
+  assert.deepEqual(waits,[250,900,2400]);
+  assert.equal(responses.length,0);
+});
+
+test("packet retries are bounded and never poll for denied access",async()=>{
+  for(const status of [400,401,403,404,410,408,429,502]){
+    const transient=[408,429,502].includes(status);
+    let calls=0;
+    const denied=Object.assign(new Error("rejected"),{status});
+    await assert.rejects(readPacket(async()=>{
+      calls++;
+      throw denied;
+    },1,new AbortController().signal,1,async()=>{}),
+    err=>transient?err.retryable===true&&err.cause===denied:err===denied);
+    assert.equal(calls,transient?4:1);
+  }
+});
+
+test("seeking or closing cancels both active and delayed transfers",async()=>{
+  for(const waiting of [false,true]){
+    const job = new AbortController();
+    let calls=0;
+    const task=readPacket(async (id,signal)=>{
+      calls++;
+      if(waiting)throw new TypeError("offline");
+      return new Promise((resolve,reject)=>signal.addEventListener("abort",()=>reject(signal.reason)));
+    },7,job.signal,16);
+    await new Promise(resolve=>setTimeout(resolve,5));
+    job.abort();
+    await assert.rejects(task,{name:"AbortError"});
+    assert.equal(calls,1);
+  }
+});
 
 const compressed = (...parts) => Uint8Array.from(gzipSync(Buffer.concat(parts.map(a => Buffer.from(a.buffer))))).buffer;
 const limits = {frames:500,window:4,bodies:2,materials:1};

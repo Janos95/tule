@@ -24,7 +24,7 @@ const template = `
       <button class="rp-link" title="Copy link to this frame and camera" aria-label="Copy view link">${icon("m8 12 4-4m-1-2 2-2a3.5 3.5 0 0 1 5 5l-2 2M9 14l-2 2a3.5 3.5 0 0 1-5-5l2-2")}</button>
       <button class="rp-full" title="Full screen" aria-label="Full screen">${icon("M2.5 8V2.5H8M12 2.5h5.5V8m0 4v5.5H12m-4 0H2.5V12")}</button>
     </div>
-    <div class="rp-notice" role="status">Loading geometry…</div>
+    <div class="rp-notice" role="status"><span class="rp-message">Loading geometry…</span><button type="button" class="rp-retry" hidden>Retry</button></div>
   </div>
   <div class="rp-transport">
     <div class="rp-line">
@@ -175,16 +175,31 @@ export class Replay {
   }
 
   notice(text) {
-    this.ui.notice.textContent=text;
+    this.ui.message.textContent=text;
     this.ui.notice.hidden=!text;
   }
   error(e) {
     if(this.closed||e?.name==="AbortError")return;
+    clearTimeout(this.spinner);
+    this.waiting=false;
     this.failure=e.message||String(e);
+    this.resumeOnRetry=this.playing;
     this.play(false);
-    this.notice("Couldn’t load this replay. "+this.failure);
+    this.ui.retry.hidden=!e.retryable;
+    this.notice(e.retryable?this.failure:"Couldn’t load this replay. "+this.failure);
     this.ui.notice.classList.add("error");
     this.options.failed(this.failure);
+  }
+  retry(){
+    if(this.closed||this.ui.retry.hidden)return;
+    this.next=null;
+    this.failure=null;
+    this.presented=false;
+    this.ui.retry.hidden=true;
+    this.ui.notice.classList.remove("error");
+    this.notice("Loading geometry…");
+    if(this.resumeOnRetry && this.wanted<this.m.frames-1)this.play(true);
+    this.invalidate();
   }
   setStudio(on) {
     this.studio=!!on;
@@ -213,8 +228,8 @@ export class Replay {
       if(!this.closed&&ticket===this.next){ticket.block=block;this.kick();}
     },e=>{
       if(this.closed||ticket!==this.next)return;
+      ticket.failed=e;
       if(this.waiting)this.error(e);
-      else ticket.failed=true;
     });
     return ticket.promise;
   }
@@ -289,7 +304,7 @@ export class Replay {
           clearTimeout(this.spinner);
           this.spinner=setTimeout(()=>{if(this.waiting)this.notice("Loading geometry…");},180);
         }
-        if(this.next?.failed)this.next=null;
+        if(this.next?.w===w&&this.next.failed)return this.error(this.next.failed);
         this.request(w);
         return;
       }
@@ -325,6 +340,7 @@ export class Replay {
 
   bind(){
     const {ui,m}=this;
+    this.on(ui.retry,"click",()=>this.retry());
     this.on(ui.play,"click",()=>this.play(!this.playing));
     this.on(ui.back,"click",()=>this.seek(this.wanted-1)?.catch(()=>{}));
     this.on(ui.forward,"click",()=>this.seek(this.wanted+1)?.catch(()=>{}));

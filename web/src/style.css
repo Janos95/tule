@@ -977,6 +977,7 @@ select.field-pick { height: 24px; max-width: 100%; font: inherit; font-size: var
   max-width: 90%; width: max-content; border: 1px solid var(--line);
 }
 .rp-notice.error { color: var(--danger); }
+.rp-notice .rp-retry { height: 25px; margin-left: 8px; background: var(--hover); border-color: var(--line); }
 .rp-transport { border-top: 1px solid var(--line); padding: 5px 16px 10px; }
 .rp-line { height: 24px; position: relative; display: flex; align-items: center; }
 .rp-track {
