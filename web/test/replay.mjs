@@ -69,6 +69,38 @@ test("a stale animation tick cannot count time from before Play", () => {
   assert.deepEqual(shown, [0, 1]);
 });
 
+test("rounding a quantized animation clock does not exchange a hold for a skip", () => {
+  // Browser animation ticks can differ from the recording by less than
+  // one microsecond per frame. Exercise a full hour and multiple crossings
+  // of the half-sample boundary, in both directions.
+  for (const interval of [16.666, 16.667, 1001/60]) {
+    const frames = 250000;
+    const replay = Object.assign(Object.create(Replay.prototype), {
+      renderer: { inFlight: 0, render() {} }, playing: true, t0: 0,
+      frame: 0, wanted: 0, speed: 1, presented: true, draws: 0,
+      m: { frames, fps: 60, window: frames, blocks: [[]], bodies: [] },
+      active: { w: 0, pages: [], motion: null }, orbit: { view() {} },
+      poses: [], kick() {}, update() {}, notice() {},
+    });
+    const tick = i => Math.round(10 * (14.376 + interval * i)) / 10;
+    let holds = 0, skips = 0;
+    for (let i = 0; i <= 216000; i++) {
+      const prev = replay.frame;
+      replay.draw(tick(i));
+      const ideal = (tick(i) - tick(0)) * 0.06;
+      assert(Math.abs(replay.frame - ideal) <= .531);
+      const step = replay.frame - prev;
+      assert(step >= 0 && step <= 2);
+      if (i && !step) holds++;
+      if (step === 2) skips++;
+    }
+    assert.equal(Math.min(skips, holds), 0, `${interval} ms gave ${holds} holds and ${skips} skips`);
+    // Real missed ticks must still catch up to the wall clock.
+    replay.draw(tick(216012));
+    assert(Math.abs(replay.frame - (tick(216012)-tick(0))*.06) <= .531);
+  }
+});
+
 test("a pending PNG does not capture a different seek or a later output", async (t) => {
   let finish,
     ready = false;

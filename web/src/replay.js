@@ -350,10 +350,18 @@ export class Replay {
     const starting=this.playing&&!this.t0;
     if(r.inFlight>=2||(starting&&(r.inFlight||now<this.requestedAt))){this.kick();return;}
     if(this.playing&&!this.waiting){
-      if(!this.t0){this.t0=now;this.start=this.wanted;}
-      // RAF timestamps are quantized, e.g. 16.6, 16.7, 16.7 ms on a 60 Hz
-      // display. Pick the nearest whole sample, avoiding a hold and a skip.
-      this.wanted=Math.min(m.frames-1,this.start+Math.round((now-this.t0)*m.fps*this.speed/1000));
+      if(!this.t0){this.t0=now;this.start=this.wanted;this.roundBias=0;}
+      // A 16.666 ms clock slowly crosses the half-frame mark at 60 fps.
+      // Rounding its 0.1 ms timestamps directly can alternate a repeated
+      // frame with a jump of two. Break close ties on the same side until
+      // the clock moves clear, within half a millisecond or 5% of a frame.
+      // Always measure from Play so this adjustment cannot accumulate.
+      const rate=m.fps*this.speed/1000;
+      const exact=(now-this.t0)*rate;
+      const step=Math.round(exact+this.roundBias);
+      const margin=Math.min(.05,rate*.5);
+      if(Math.abs(step-exact)>.5-2*margin)this.roundBias=Math.sign(step-exact)*margin;
+      this.wanted=Math.min(m.frames-1,this.start+step);
     }
     const w=Math.floor(this.wanted/m.window);
     if(this.active?.w!==w){
@@ -376,7 +384,7 @@ export class Replay {
       this.dirty=true;
     }
     if(this.waiting){
-      this.waiting=false;clearTimeout(this.spinner);this.t0=now;this.start=this.wanted;
+      this.waiting=false;clearTimeout(this.spinner);this.t0=now;this.start=this.wanted;this.roundBias=0;
     }
     if(this.playing&&w+1<m.blocks.length&&this.next?.w!==w+1)this.request(w+1);
     const t=this.wanted;
