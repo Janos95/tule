@@ -16,9 +16,10 @@ test("waiting for a still distinguishes previews, completed rays and a budget fa
   assert.equal(replay.settled(),true);
   renderer.tooLarge=false;
   renderer.traced=true;
-  renderer.samples=31;
+  renderer.samples=8;
+  renderer.pass={settled:false};
   assert.equal(replay.settled(),false);
-  renderer.samples=32;
+  renderer.pass.settled=true;
   assert.equal(replay.settled(),true);
   for(const flag of ["waiting","playing","failure","switching","dirty","closed"]){
     replay[flag]=true;
@@ -174,7 +175,7 @@ test("cached surfaces require identical visible faces, model pose and camera",()
   assert.equal(run(12),null);
 });
 
-function packet({life=[0,10, 10,15, 10,20, 11,12], vertex=2, mat=0}={}) {
+function packet({life=[0,10, 10,15, 10,20, 11,12], vertex=2, mat=0, frames=500}={}) {
   const p = new Float32Array(15);
   const n = new Int16Array(p.buffer);
   p[5]=1;p[11]=1;
@@ -182,9 +183,22 @@ function packet({life=[0,10, 10,15, 10,20, 11,12], vertex=2, mat=0}={}) {
   const nt = Math.max(1,life.length/2);
   const cells = new Uint32Array(nt*3);
   for(let i=0;i<nt;i++)cells.set([0,1,vertex],i*3);
-  const header = new Uint32Array([0x31444754, life.length ? 2:0, 0, 3, nt, 60, 12*nt, 0, 500]);
+  const header = new Uint32Array([0x31444754, life.length ? 2:0, 0, 3, nt, 60, 12*nt, 0, frames]);
   return compressed(header,p,cells,new Uint32Array(life));
 }
+
+test("large packets retain stable event IDs across radix boundaries and coincident edits", async () => {
+  for (const frames of [499,4095,4096,4097,215142,10000000]) {
+    const life = new Uint32Array(8200);
+    for (let i = 0; i < life.length; i += 2) {
+      life[i] = ((i % 73) * 4621) % frames;
+      life[i+1] = i % 3 === 0 ? frames : life[i]+1;
+    }
+    const result = await decodePacket(packet({life,frames}), {...limits,frames});
+    const order = Uint32Array.from(life, (_,i) => i).sort((i,j) => life[i]-life[j]);
+    assert.deepEqual(result.events, order);
+  }
+});
 
 test("lifetimes are half open with simultaneous births and deaths, including backwards seeks",async()=>{
   const f=new Faces(await decodePacket(packet(),limits));

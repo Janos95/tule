@@ -46,6 +46,22 @@ else Codex.
 clicks), Tule's cloud machines and RunPod (machines are local containers), production
 data. Codex sessions appear in your Codex history.
 
+## Check Studio
+
+Build the viewer with the commands below. Run `npm test --prefix web` for the
+camera, scene packing, frame lifetime and cancellation tests. Exercise the
+built CAD viewer with the included painted, timber, mirror and glass parts.
+
+```sh
+node qa/studio.mjs --out scratch/assembly
+node qa/studio.mjs --gl --out scratch/preview
+```
+
+The first command requires accelerated WebGPU. The second disables WebGPU
+for that page and verifies the interactive fallback. Both run without a
+project account. The checks move the camera, take a section, resize the view,
+toggle Studio and read back PNGs.
+
 ## Check a local geometry recording
 
 Run the built viewer in Chrome on a computer with a GPU. Give it a directory
@@ -69,3 +85,8 @@ frame link and PNG size. `--gpu` requires WebGPU and full ray refinement on
 nonempty frames. `--gl` exercises the WebGL 2 fallback. Omit both flags to
 accept the best available mode. `--out` optionally saves the PNGs by frame
 number. The reported time includes seeking and refinement.
+
+For a large changing recording, add `--gpu --rebuild` and include a short
+forward and backward seek. After each traced capture the test switches
+Studio off and on, waits for a new tree and checks that the resulting PNG
+matches the first capture exactly. The rebuild is outside the reported time.

@@ -15,11 +15,19 @@ A part's `material` dict can include a clear `coat` from 0 to 1, `emission` from
 
 In a browser script, call `await tule.ready()`, then `tule.studio(true)` and `await tule.captureStudio()` to get the view as a PNG data URL. The image includes the current camera, visible parts and shadows. A motion study uses its interactive rendering while playing. Pause it for a still with reflections.
 
-Parts, assemblies and sequences default to CAD unless the output or link asks for Studio. Their Studio renderer uses Three.js and WebGL 2. On a hardware GPU with floating point render targets, pausing for 240 ms starts a worker that builds a tree of bounding boxes for the visible triangles. The GPU follows reflections and transmission through thin glass and refines the image up to 32 samples per pixel. The fast preview remains available if tracing exceeds the device budget.
+Parts, assemblies and sequences default to CAD unless the output or link asks for Studio. Three.js draws the interactive preview in WebGL 2. After the view has been still for about a tenth of a second, a worker builds a search tree for the visible parts. Moving the camera reuses that tree. Changing parts or placements discards it. On a GPU without accelerated WebGPU, or for a scene beyond the tracing limits, the preview stays available.
+
+## How Studio refines a still
+
+CAD and replay share a WebGPU path tracer. It sends camera rays through the actual triangles. CAD uses a perspective camera and replay uses a parallel camera. Reflected and transmitted rays can reach geometry outside the screen. Studio estimates glossy and diffuse light over multiple bounces and traces a soft ground shadow. Thin glass uses straight-through transmission and angle-dependent reflections. Use the model dimensions or the section tool for engineering decisions.
+
+While the view refines, an edge-aware filter uses surface normals, depth, material, visibility through glass and per-pixel variance to reduce noise. Each new sample contributes to the original radiance sum. The filter only changes the displayed image. Moving the camera or resuming playback cancels pending refinement. Use `tule.studio().settled` to check a CAD view and `tule.studio().traced` to distinguish a traced still from a preview. A small model can still take time on the first view while shaders compile and the mesh uploads.
 
 ## Replays
 
-`outputs.replay` starts in Studio. It loads mesh changes and body placements around the playhead. WebGPU rasterizes the visible surfaces and estimates reflections and shadows during playback. After you pause or stop moving the camera, the renderer traces secondary rays against the triangles in that frame, including geometry outside the view. The resolution and amount of refinement depend on device limits. Large scenes can use multisampling alone. Browsers without accelerated WebGPU use the WebGL 2 preview.
+`outputs.replay` starts in Studio. It loads mesh changes and body placements around the playhead. WebGPU rasterizes the visible surfaces and estimates reflections and shadows during playback. When you pause, Studio builds the search tree from the active triangles and transforms for the displayed frame. A rigid turntable can reuse its tree across frames. The resolution and amount of refinement depend on device limits. Large scenes can use multisampling alone. Browsers without accelerated WebGPU use the WebGL 2 preview.
+
+When orbiting a complex replay, Studio can temporarily draw fewer pixels to keep up with your input. Pausing restores the full view before tracing begins. Large replays can keep the unchanged portion of a rigid body on the GPU across nearby seeks. Studio checks each retained packet and its active faces before rebuilding the changing portions and moving bodies. A change to a retained packet forces a fresh build.
 
 Choose the camera button to save a PNG without the controls. During playback it saves the displayed frame. Pause first to wait for the best available image. The browser API uses the same frame numbers as the viewer.
 

@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { lighting } from "./studio-light.js";
 import { Reflections } from "./studio-trace.js";
+import { STUDIO_DELAY } from "./studio-path.js";
 
 const modelVertex = /* glsl */ `
 varying vec3 localPoint;
@@ -401,6 +402,7 @@ export class Studio {
     } else if (this.samples && this.projection.equals(projection) && this.resolution.equals(resolution)) {
       return this.tracer.present();
     }
+    this.tracer.cancel();
     this.resolution.copy(resolution);
     this.projection.copy(projection);
     if (!this.tracer.software) {
@@ -425,11 +427,11 @@ export class Studio {
     }
     renderer.render(this.scene, camera);
     this.samples = 0;
-    this.readyAt = performance.now() + 240;
+    this.readyAt = performance.now() + STUDIO_DELAY;
   }
 
   settled() {
-    return this.tracer.disabled || this.samples >= 32 || (this.tracer.version === this.version && !this.tracer.worker && !this.tracer.integrate);
+    return this.tracer.disabled || this.tracer.skipped || !!this.tracer.pass?.settled;
   }
 
   refine(t) {
@@ -437,10 +439,7 @@ export class Studio {
     try {
       this.tracer.step();
     } catch (err) {
-      console.warn("Studio preview retained", err);
-      this.tracer.release();
-      this.tracer.disabled = true;
-      this.render();
+      this.tracer.fail(err);
     }
   }
 
@@ -450,7 +449,7 @@ export class Studio {
   }
 
   dispose() {
-    this.tracer.release();
+    this.tracer.dispose();
     for (const obj of this.parts.values()) if (obj.isInstancedMesh) obj.dispose();
     for (const m of this.materials.values()) m.dispose();
     this.floor.geometry.dispose();

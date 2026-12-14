@@ -1,3 +1,5 @@
+import { radixOrder } from "./radix-order.js";
+
 // Geometry streams are untrusted project files. Decode into fixed-size
 // typed arrays, with bounds checks before the mesh ever reaches a GPU.
 export const MAX_PACKET = 12 << 20;
@@ -99,14 +101,15 @@ export async function decodePacket(buffer, limits) {
   for (let i = 0; i < indices.length; ++i) check(indices[i] < nv);
   if (!(flags & 2)) return { kind: "mesh", first, stop, body, vertices, indices };
   const life = new Uint32Array(bytes.slice(end).buffer);
-  const events = new Uint32Array(life.length);
+  let events = new Uint32Array(life.length);
   for (let i = 0; i < life.length; i += 2) {
     check(first <= life[i] && life[i] < life[i+1] && life[i+1] <= stop);
     events[i] = i;
     events[i+1] = i+1;
   }
   // The event index doubles as the face id plus a birth/death bit.
-  events.sort((i, j) => life[i] - life[j]);
+  if (events.length < 2048) events.sort((i,j) => life[i]-life[j]);
+  else events = radixOrder(life, events, stop);
   return { kind: "mesh", first, stop, body, vertices, indices, life, events };
 }
 

@@ -242,15 +242,20 @@ export class Viewer {
   }
 
   draw() {
+    const wasStudio = this.drawingStudio;
     this.drawingStudio = !!this.inStudio();
     if (this.drawingStudio) this.presentation.render();
-    else this.renderer.render(this.scene, this.camera);
+    else {
+      if (wasStudio) this.presentation?.tracer.release();
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   studioState() {
     const active = !!this.inStudio();
     const samples = active && !this.dirty ? this.presentation.samples : 0;
-    return { enabled: this.studioOn, active, samples, settled: active && !this.dirty && this.presentation.settled() };
+    return { enabled: this.studioOn, active, samples, traced: samples > 0,
+      settled: active && !this.dirty && this.presentation.settled() };
   }
 
   // The actual view, including its accumulated lighting. Give a stationary
@@ -259,7 +264,11 @@ export class Viewer {
     const studio = this.presentation;
     const until = performance.now() + 8000;
     while (studio && studio === this.presentation && this.inStudio()) {
-      if (this.playing || this.studioState().settled || performance.now() >= until) return this.capture();
+      if (this.playing || performance.now() >= until) return this.capture();
+      if (this.studioState().settled) {
+        if (studio.samples > 0 && !(await studio.tracer.finish())) return null;
+        return this.capture();
+      }
       await new Promise(requestAnimationFrame);
     }
     return null;
@@ -1196,7 +1205,8 @@ export class Viewer {
     const g = out.getContext("2d");
     g.fillStyle = background;
     g.fillRect(0, 0, out.width, out.height);
-    g.drawImage(src, 0, 0);
+    const traced = this.drawingStudio && this.presentation?.samples;
+    g.drawImage(traced ? this.presentation.tracer.canvas : src, 0, 0, out.width, out.height);
     return out;
   }
 

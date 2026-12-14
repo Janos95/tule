@@ -1,8 +1,11 @@
 import * as THREE from "three";
-import { ReplayLayer, singleMesh, rigidPlacement, floorBasis } from "./replay-layer.js";
-import { geometry, ground, blur, moving, present, indirect, resolve } from "./replay-wgsl.js";
+import { ReplayLayer, singleMesh, rigidPlacement, floorBasis, replaySpace, replayMatrix, MotionScale } from "./replay-layer.js";
+import { geometry, ground, blur, moving, present, accumulate } from "./replay-wgsl.js";
+import { fixedPages, canRetain, uploadTrees } from "./replay-index.js";
 
-const RAY_SAMPLES = 32, PREVIEW_SAMPLES = 6;
+import { StudioPath, studioDevice, sceneBuffers, shader as moduleOf, StudioFrame, STUDIO_DELAY } from "./studio-path.js";
+
+const PREVIEW_SAMPLES = 6;
 
 // A measured response for each finish. Other projects can tint the metal or
 // use ordinary painted surfaces with the same lighting and shadow passes.
@@ -35,19 +38,9 @@ const layout = {
   ],
 };
 
-async function moduleOf(device, code, label) {
-  const m = device.createShaderModule({ code, label });
-  const messages = (await m.getCompilationInfo()).messages.filter((x) => x.type === "error");
-  if (messages.length) throw new Error(label+" "+messages.map((x) => x.lineNum+" "+x.message).join("\n"));
-  return m;
-}
-
 export class StudioGPU {
   static async create(canvas, meta, lost) {
-    const adapter = await navigator.gpu?.requestAdapter();
-    if (!adapter || adapter.info?.isFallbackAdapter) throw new Error("no accelerated WebGPU adapter");
-    const size = Math.min(256<<20,adapter.limits.maxStorageBufferBindingSize,adapter.limits.maxBufferSize);
-    const device = await adapter.requestDevice({requiredLimits:{maxStorageBufferBindingSize:size}});
+    const device = await studioDevice();
     const result = new StudioGPU(device, canvas, meta);
     const fail = (e) => { if (!result.closed) lost(e.message || "WebGPU device lost"); };
     device.lost.then(fail);
@@ -81,6 +74,7 @@ export class StudioGPU {
     this.samples = 0;
     this.inFlight = 0;
     this.layer = new ReplayLayer();
+    this.motion = new MotionScale();
   }
 
   buffer(size, flags, data) {
@@ -93,14 +87,14 @@ export class StudioGPU {
     const d = this.device;
     const modules = await Promise.all([moduleOf(d, geometry, "Studio surface"), moduleOf(d, ground, "Studio floor"),
       moduleOf(d, moving, "Studio light"), moduleOf(d, present, "Studio output"), studioAtlas(this.meta),
-      moduleOf(d,indirect,"Studio secondary rays"),moduleOf(d,resolve,"Studio accumulate"),moduleOf(d,blur,"Studio shadows")]);
-    const [geo, floor, light, screen, image, rays, post, filter] = modules;
+      moduleOf(d,accumulate,"Studio accumulate"),moduleOf(d,blur,"Studio shadows")]);
+    const [geo, floor, light, screen, image, post, filter] = modules;
     const format = navigator.gpu.getPreferredCanvasFormat();
     const faces = { layout:"auto", primitive:{topology:"triangle-list", cullMode:"none"},
       depthStencil:{format:"depth32float",depthWriteEnabled:true,depthCompare:"less"} };
     const max = {operation:"max",srcFactor:"one",dstFactor:"one"};
     const compute = (module, entryPoint) => d.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint}});
-    [this.draw, this.shadow, this.floor, this.shade, this.present, this.rays, this.post, this.groundRays, this.preview, this.antialias, this.blurX, this.blurY] = await Promise.all([
+    [this.draw, this.shadow, this.floor, this.shade, this.present, this.post, this.preview, this.antialias, this.blurX, this.blurY] = await Promise.all([
       d.createRenderPipelineAsync({ ...faces, vertex:{module:geo,entryPoint:"draw",buffers:[layout]},
         fragment:{module:geo,entryPoint:"surface",targets:[{format:"rgba16float"},{format:"rgba16float"}]} }),
       d.createRenderPipelineAsync({ layout:"auto", vertex:{module:geo,entryPoint:"shadow",buffers:[layout]},
@@ -108,7 +102,7 @@ export class StudioGPU {
       compute(floor, "project"), compute(light, "light"),
       d.createRenderPipelineAsync({ layout:"auto", vertex:{module:screen,entryPoint:"quad"},
         fragment:{module:screen,entryPoint:"show",targets:[{format}]} }),
-      compute(rays, "sampleRays"), compute(post, "filterRays"), compute(rays, "floorRays"), compute(light, "preview"),
+      compute(post, "accumulate"), compute(light, "preview"),
       d.createRenderPipelineAsync({ layout:"auto", vertex:{module:screen,entryPoint:"quad"},
         fragment:{module:screen,entryPoint:"antialias",targets:[{format}]} }),
       compute(filter,"horizontal"), compute(filter,"vertical"),
@@ -126,6 +120,9 @@ export class StudioGPU {
     this.lightSpace = this.bind(this.shadow,[{buffer:this.uniform},{buffer:this.poses}]);
     this.ctx = this.canvas.getContext("webgpu");
     this.ctx.configure({ device:d, format, alphaMode:"opaque", usage:GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    this.path=new StudioPath(d,this.ctx);
+    try { await this.path.init(); }
+    catch (err) { this.noTrace(err); }
   }
 
   bind(pipeline, bindings) {
@@ -164,7 +161,13 @@ export class StudioGPU {
     if (layer.live.length) draw(pipeline,group,targets,depth,layer.live,"load");
   }
 
-  resize(w,h) {
+  resize(w,h,orbitTime) {
+    this.fullWidth=w;
+    this.fullHeight=h;
+    if(this.studio && orbitTime!=null){
+      this.motion.frame(orbitTime);
+      [w,h]=this.motion.size(w,h);
+    }else this.motion.reset();
     if (this.width === w && this.height === h) return;
     for (const a of this.textures) a.destroy();
     this.textures = [];
@@ -195,7 +198,7 @@ export class StudioGPU {
     this.view = this.bind(this.antialias,[this.color,this.sampler]);
     this.accumulation=null;
     this.samples=0;
-    this.rayGroup=null;
+    this.traced=false;
     this.shadowFrame = -1;
     this.shadowKey = null;
   }
@@ -254,7 +257,10 @@ export class StudioGPU {
       }
     }
     if (!this.basis) u.fill(0,48);
-    if (!this.rigid) u.fill(0,36,48);
+    if (!this.rigid) {
+      if (this.space) u.set(this.space.matrix,36);
+      else u.fill(0,36,48);
+    }
     this.device.queue.writeBuffer(this.uniform,0,u);
     this.device.queue.writeBuffer(this.poses,0,this.matrices);
   }
@@ -262,16 +268,17 @@ export class StudioGPU {
   render(view, pages, poses, frame, pass=null, playing=false) {
     const d=this.device;
     const rigid = this.single && rigidPlacement(pages,poses[0],this.meta.frames);
-    if (this.frame!==frame && !(this.rigid && rigid)) this.dropScene();
+    if (this.frame!==frame && !(this.rigid && rigid)) {
+      this.dropScene(this.studio && this.kept && canRetain(this.kept.fixed,pages));
+    }
     this.rigid = rigid;
     this.camera(view,poses);
     if(pass){
-      const {index,rays}=pass;
+      const {index}=pass;
       const u=this.values;
       u[26]=(halton(index+1,2)*2-1)/this.width;
       u[27]=(halton(index+1,3)*2-1)/this.height;
       u[28]=index;
-      u[29]=+rays;
       d.queue.writeBuffer(this.uniform,0,u);
     }
     const active=[];
@@ -310,27 +317,21 @@ export class StudioGPU {
       pass.setPipeline(pipeline);pass.setBindGroup(0,group);
       pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
     };
-    if(this.studio && !pass?.rays && (!pass||!pass.index)){
+    if(this.studio && !pass?.index){
       compute(this.floor,this.project,this.sw,this.sh);
       compute(this.blurX,this.horizontal,this.sw,this.sh);
       compute(this.blurY,this.vertical,this.sw,this.sh);
     }
-    if(!pass?.rays){
-      if(this.studio)compute(this.preview,this.previewLight,this.width,this.height);
-      compute(this.shade,this.lighting,this.width,this.height);
-    }
+    if(this.studio)compute(this.preview,this.previewLight,this.width,this.height);
+    compute(this.shade,this.lighting,this.width,this.height);
     if(pass){
       const dst=pass.index%2;
-      if(pass.rays){
-        compute(this.rays,this.rayGroup,this.width,this.height);
-        compute(this.groundRays,this.floorGroup,this.sw,this.sh);
-      }
       compute(this.post,this.accumulation[dst].filter,this.width,this.height);
       this.submit(enc,this.accumulation[dst].display);
     }else this.submit(enc,this.view);
     this.frame=frame;
     this.samples=pass?pass.index+1:1;
-    this.traced=!!pass?.rays;
+    this.traced=false;
   }
 
   submit(enc,bindings) {
@@ -347,37 +348,33 @@ export class StudioGPU {
   prepareSamples(){
     if(!this.accumulation){
       const image=()=>this.texture(this.width,this.height,"rgba16float",true);
-      this.groundLight=this.texture(this.sw,this.sh,"rgba16float",true);
       const pair=[image(),image()];
       this.accumulation=pair.map((target,i)=>({
-        filter:this.bind(this.post,[{buffer:this.uniform},this.hit,this.position,this.depth,this.atlas.createView(),this.sampler,
-          {buffer:this.materials},this.indirect,this.color,pair[1-i],target,this.groundLight]),
+        filter:this.bind(this.post,[{buffer:this.uniform},this.color,pair[1-i],target]),
         display:this.bind(this.present,[target,this.sampler]),
       }));
     }
-    if(this.scene&&!this.rayGroup){
-      this.rayGroup=this.bind(this.rays,[{buffer:this.uniform},this.hit,this.depth,this.atlas.createView(),this.sampler,
-        {buffer:this.materials},...this.scene.map(buffer=>({buffer})),this.indirect]);
-      this.floorGroup=this.device.createBindGroup({layout:this.groundRays.getBindGroupLayout(0),entries:[
-        {binding:0,resource:{buffer:this.uniform}},
-        ...this.scene.map((buffer,i)=>({binding:6+i,resource:{buffer}})),
-        {binding:9,resource:this.groundLight},
-      ]});
-    }
   }
 
-  buildScene(pages,poses) {
+  buildScene(pages,poses,full=false) {
     if(this.scene||this.worker||this.tooLarge||!this.triangles)return;
     const limit=this.device.limits.maxStorageBufferBindingSize;
     if(this.triangles>10000000||this.triangles*16>limit){this.tooLarge=true;return;}
+    const space=replaySpace(pages,poses);
+    if(this.kept && (full || space?.body!==this.kept.fixed.body || !canRetain(this.kept.fixed,pages)))this.dropScene();
+    this.space=space;
+    if(this.space)this.values.set(this.space.matrix,36);
+    const fixed=this.kept?.fixed ?? (!full && !this.rigid ? fixedPages(pages,space,this.triangles,this.meta) : null);
+    const base=fixed && !this.kept ? [] : null;
     const replay=[];
     const transfer=[];
     for(const page of pages) if (poses[page.body] && page.count) {
-      const matrix=this.rigid ? new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0, 1,0,0,0,0,1,0,0,0,0,1,0]) :
-        this.matrices.slice(page.body*24,(page.body+1)*24);
+      const stable=fixed?.entries.has(page);
+      if(stable&&!base)continue;
+      const matrix=replayMatrix(this.matrices,page.body,this.space);
       const vertices=page.vertices.slice();
       const indices=page.live.slice(0,page.count*3);
-      replay.push({matrix,vertices,indices});
+      (stable?base:replay).push({matrix,vertices,indices,body:page.body});
       transfer.push(vertices.buffer,indices.buffer);
     }
     const worker=this.worker=new Worker(new URL("./studio-worker.js",import.meta.url),{type:"module"});
@@ -385,65 +382,132 @@ export class StudioGPU {
       if(worker!==this.worker||this.closed)return;
       worker.terminate();
       this.worker=null;
-      if(!data){this.tooLarge=true;return;}
-      this.scene=[data.points,data.triangles,data.bounds].map(a=>this.buffer(a.byteLength,GPUBufferUsage.STORAGE,a));
+      try {
+        if(fixed) {
+          const buffers=data && uploadTrees(this.device,data,this.kept?.buffers);
+          if(!buffers){
+            this.dropScene();
+            this.buildScene(pages,poses,true);
+            return;
+          }
+          this.kept={fixed,buffers,layout:data.layout};
+          this.scene=buffers;
+        } else if(data)this.scene=sceneBuffers(this.device,data);
+        else this.tooLarge=true;
+      } catch(err) { this.noTrace(err); }
       this.refining?.();
     };
     worker.onerror=e=>{
       if(worker!==this.worker)return;
       worker.terminate();this.worker=null;this.tooLarge=true;
       console.warn("Studio retained multisampling",e.message);
+      this.refining?.();
     };
-    worker.postMessage({replay,limit},transfer);
+    worker.postMessage({replay,limit,fixed:base,layout:this.kept?.layout},transfer);
   }
 
-  // Keep the last hierarchy across camera changes and rigid placement of
-  // a single fixed mesh. Any stock change invalidates it immediately.
-  dropScene(){
+  // A retained prefix is never renderable on its own. A new tail and
+  // root must be uploaded for this exact frame before tracing can start.
+  dropScene(keep=false){
     this.worker?.terminate();
     this.worker=null;
     this.tooLarge=false;
-    for(const b of this.scene??[])b.destroy();
-    this.scene=this.rayGroup=this.floorGroup=null;
+    this.traced=false;
+    this.samples=0;
+    if(!keep||!this.kept) {
+      for(const b of Object.values(this.kept?.buffers??this.scene??{}))b.destroy();
+      this.kept=null;
+    }
+    this.scene=this.space=null;
   }
 
   cancelRefinement(){
     clearTimeout(this.timer);this.timer=null;
-    this.refining=null;
+    this.refining=this.fallback=null;
+    this.pass=null;
     cancelAnimationFrame(this.raf);
   }
 
   settled(){
-    // A short antialiasing pass can complete while the worker still builds
-    // the hierarchy. Only accept it as final if rays cannot run on this view.
-    return this.traced ? this.samples>=RAY_SAMPLES :
-      (!this.triangles||!!this.tooLarge) && this.samples>=PREVIEW_SAMPLES;
+    return this.traced ? !!this.pass?.settled :
+      (!this.triangles||!!this.tooLarge||!!this.unavailable) && this.samples>=PREVIEW_SAMPLES;
+  }
+
+  async finish() {
+    const pass=this.pass;
+    if (!pass) return false;
+    try {
+      return await pass.finish() && pass===this.pass && pass.current();
+    } catch (err) {
+      if (pass===this.pass) {
+        this.noTrace(err);
+        this.fallback?.();
+      }
+      return false;
+    }
   }
 
   refine(view,pages,poses,frame) {
     this.cancelRefinement();
+    const current=()=>!this.closed && this.refining===sample && this.frame===frame;
+    const preview=()=>{
+      if (!current()) return;
+      // If tracing is unavailable, refine the existing raster preview.
+      if (this.inFlight) { this.raf=requestAnimationFrame(preview); return; }
+      if (index>=PREVIEW_SAMPLES) return;
+      this.prepareSamples();
+      this.render(view,pages,poses,frame,{index:index++});
+      this.raf=requestAnimationFrame(preview);
+    };
+    let index=0, started=false;
+    const sample=async()=>{
+      if (!current() || started) return;
+      if (this.tooLarge || !this.triangles || this.unavailable) {
+        started=true;
+        preview();
+        return;
+      }
+      if (!this.scene) return;
+      started=true;
+      try {
+        this.path.replay(this,view);
+        const pass=this.pass=new StudioFrame(this.path,current,n=>{
+          this.samples=n;
+          this.traced=true;
+        });
+        await pass.render();
+      } catch (err) {
+        if (!current()) return;
+        this.noTrace(err);
+        preview();
+      }
+    };
+    this.refining=sample;
+    this.fallback=preview;
     this.timer=setTimeout(()=>{
-      if(this.closed||this.frame!==frame)return;
-      this.buildScene(pages,poses);
-      let index=0,tracing=!!this.scene;
-      const sample=()=>{
-        if(this.closed||this.refining!==sample||this.frame!==frame)return;
-        if(this.inFlight){this.raf=requestAnimationFrame(sample);return;}
-        if(this.scene&&!tracing){tracing=true;index=0;}
-        if(index>=(tracing?RAY_SAMPLES:PREVIEW_SAMPLES))return;
-        this.prepareSamples();
-        this.render(view,pages,poses,frame,{index:index++,rays:tracing});
-        this.device.queue.onSubmittedWorkDone().then(()=>{
-          if(this.refining===sample)this.raf=requestAnimationFrame(sample);
-        },()=>{});
-      };
-      this.refining=sample;
+      if (!current()) return;
+      try {
+        this.motion.reset();
+        if(this.width!==this.fullWidth||this.height!==this.fullHeight){
+          this.resize(this.fullWidth,this.fullHeight);
+          this.render(view,pages,poses,frame);
+        }
+        if (!this.unavailable) this.buildScene(pages,poses);
+      } catch (err) { this.noTrace(err); }
       sample();
-    },240);
+    },STUDIO_DELAY);
+  }
+
+  noTrace(err) {
+    this.unavailable=true;
+    this.dropScene();
+    this.path?.reset();
+    console.warn("Studio retained multisampling",err);
   }
 
   presentAgain() {
-    this.submit(this.device.createCommandEncoder(),this.display);
+    if (this.traced) this.path.draw(this.samples-1,true,false);
+    else this.submit(this.device.createCommandEncoder(),this.display);
   }
 
   dispose() {
@@ -451,6 +515,7 @@ export class StudioGPU {
     this.closed=true;
     this.cancelRefinement();
     this.dropScene();
+    this.path?.dispose();
     this.ctx?.unconfigure();
     this.device.destroy();
     this.layer.clear();

@@ -1,5 +1,5 @@
-// No GL or network required. Walk the same packed node/face layout as the
-// WebGL shader and check the full set of triangles, even coincident ones.
+// No GPU or network required. Walk the same packed node/face layout as the
+// WebGPU shader and check the full set of triangles, even coincident ones.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildStudioScene } from "../src/studio-worker.js";
@@ -30,10 +30,11 @@ function part(n, shift = 0, spacing = (k) => k) {
 test("a moving instance keeps local grain, face data and optical properties", () => {
   const a = part(1, 3);
   const b = { ...part(1, 5), positions: a.positions, indices: a.indices };
-  const { points, normals, materials, triangles } = buildStudioScene([a, b], [1, 0, -1, 8]);
+  const { points, materials, triangles } = buildStudioScene([a, b], [1, 0, -1, 8]);
   assert.deepEqual([...points.slice(0, 3)], [0.25, 0, 0.125]);
   assert.deepEqual([...points.slice(12, 15)], [0.5, 0, 0.125]);
-  assert.deepEqual([...normals.slice(0, 3)], [1, 0, 0]);
+  // The fourth word is the octahedral encoding of the rotated normal +X.
+  assert.equal(new Uint32Array(points.buffer)[3],32767);
   assert.deepEqual([...triangles.slice(0, 8)], [0, 1, 2, 0, 3, 4, 5, 1]);
   assert.deepEqual([...a.indices], [0, 1, 2]);
   assert.deepEqual([...materials.slice(24, 35)], [...b.albedo, ...b.finish, ...b.grain]);
@@ -52,7 +53,10 @@ test("packed BVH preserves every triangle with shared, coincident and highly ske
   const data = buildStudioScene(parts, [0, 0, 0, 100]);
   const { points, bounds, triangles } = data;
   const seen = new Set();
-  for (const v of Object.values(data)) assert.equal(v.length % (4 * 2048), 0);
+  assert.equal(points.length,expected*3*4);
+  assert.equal(triangles.length,expected*4);
+  assert.equal(data.materials.length,parts.length*24);
+  assert.equal(bounds.length%8,0);
   function visit(i, depth) {
     assert.ok(depth <= 28);
     const offset = 8 * i,

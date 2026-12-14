@@ -10,10 +10,10 @@ import { indexOfReplay } from "../web/src/replay-codec.js";
 
 const { positionals: [folder, ...numbers], values } = parseArgs({
   allowPositionals: true,
-  options: { gl: { type: "boolean" }, gpu: { type: "boolean" }, out: { type: "string" } },
+  options: { gl: { type: "boolean" }, gpu: { type: "boolean" }, out: { type: "string" }, rebuild: { type: "boolean" } },
 });
-if (!folder || values.gl && values.gpu)
-  throw Error("node qa/replay.mjs [--gl | --gpu] [--out DIR] RECORDING [FRAME ...]");
+if (!folder || values.gl && values.gpu || values.rebuild && !values.gpu)
+  throw Error("node qa/replay.mjs [--gl | --gpu [--rebuild]] [--out DIR] RECORDING [FRAME ...]");
 const root = resolve(folder), dist = fileURLToPath(new URL("../web/dist/", import.meta.url));
 const html = await readFile(join(dist, "index.html"));
 const scene = await readFile(join(root, "scene.tgr"));
@@ -66,21 +66,46 @@ try {
       return r.settled;
     }, null, { timeout: 120000 });
     const elapsed = Math.round(performance.now() - start);
-    const { state, link, png } = await page.evaluate(async () => ({
-      state: tule.replay(), link: tule.viewLink(), png: await tule.captureStudio({ refine: true }),
-    }));
+    const { state, link, png, interactive } = await page.evaluate(async () => {
+      const interactive = tule.replay();
+      const png = await tule.captureStudio({refine:true});
+      return { state: tule.replay(), link: tule.viewLink(), png, interactive };
+    });
     assert.equal(state.frame, frame);
     assert.equal(new URL(link).searchParams.get("frame"), String(frame));
     if (values.gl) assert.equal(state.kind, "WebGL 2");
     if (values.gpu) {
       assert.equal(state.kind, "WebGPU");
-      if (state.triangles > 0) assert(state.traced && state.samples === 32);
+      if (state.triangles > 0) {
+        assert(interactive.settled && interactive.traced);
+        assert(interactive.samples >= 4 && interactive.samples <= 32 && interactive.samples % 4 === 0);
+        assert(state.settled && state.traced && state.samples === 32);
+      }
     }
     assert(png.startsWith("data:image/png;base64,"));
     const image = Buffer.from(png.split(",")[1], "base64");
     assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [state.width, state.height]);
     if (values.out) await writeFile(join(values.out, frame + ".png"), image);
-    console.log(state.kind, "frame", frame, state.triangles, "triangles", state.samples, "samples", elapsed, "ms");
+    console.log(state.kind, "frame", frame, state.triangles, "triangles", interactive.samples, "samples in", elapsed, "ms, saved at", state.samples);
+    if (values.rebuild && state.traced) {
+      // Switching Studio off drops even the stable subtree. A fresh build
+      // may put a face at a different index but should give the same picture.
+      await page.evaluate(async () => {
+        tule.studio(false);
+        await tule.captureStudio();
+      });
+      await page.waitForFunction(() => !tule.studio().studio && tule.studio().settled);
+      await page.evaluate(() => tule.studio(true));
+      await page.waitForFunction(() => tule.studio().settled, null, { timeout: 120000 });
+      const rebuilt = await page.evaluate(async () => {
+        const png = await tule.captureStudio({refine:true});
+        return { state: tule.replay(), png };
+      });
+      assert.equal(rebuilt.state.frame, frame);
+      assert.equal(rebuilt.state.triangles, state.triangles);
+      assert(rebuilt.state.traced && rebuilt.state.samples === state.samples);
+      assert(rebuilt.png === png, "Rebuilding the hierarchy changed the image on frame " + frame);
+    }
   }
   assert.deepEqual(errors, []);
 } finally {

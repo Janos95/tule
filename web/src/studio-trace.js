@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { quad, sampleFragment, displayFragment } from "./studio-integrator.js";
+import { sceneBuffers, studioDevice, StudioPath, StudioFrame } from "./studio-path.js";
 
 function buildInput(studio) {
   const matrix = new THREE.Matrix4();
@@ -37,190 +37,165 @@ function buildInput(studio) {
   return nf ? parts : null;
 }
 
-const texture = (array) => {
-  const ints = array instanceof Uint32Array;
-  const tex = new THREE.DataTexture(
-    array,
-    2048,
-    array.length / 8192,
-    ints ? THREE.RGBAIntegerFormat : THREE.RGBAFormat,
-    ints ? THREE.UnsignedIntType : THREE.FloatType
-  );
-  tex.needsUpdate = true;
-  return tex;
-};
-
-function screenPass(fragmentShader, values) {
-  const material = new THREE.RawShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    uniforms: Object.fromEntries(Object.entries(values).map(([k, value]) => [k, { value }])),
-    vertexShader: "precision highp float;\n" + quad,
-    fragmentShader,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
-  screen.frustumCulled = false;
-  return screen;
-}
-
-// No GPU scene copy or worker is created while a study plays or an output
-// is arriving. A changed pose invalidates the old tree. A camera move only
-// restarts accumulation and keeps the static scene.
+// Keep using the viewer's WebGL canvas for interaction, face picking and
+// overlays. The second canvas presents the same WebGPU integrator as replay
+// only once there is a sample for this exact pose and camera.
 export class Reflections {
   constructor(studio) {
     this.studio = studio;
     this.viewer = studio.viewer;
-    this.renderer = this.viewer.renderer;
-    this.version = -1;
-    const gl = this.renderer.getContext();
+    const gl = this.viewer.renderer.getContext();
     const debug = gl.getExtension("WEBGL_debug_renderer_info");
     const renderer = gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
     this.software = /swiftshader|llvmpipe|software|softpipe/i.test(renderer);
     const compact = matchMedia("(pointer:coarse)").matches || navigator.deviceMemory <= 4;
     this.pixelBudget = compact ? 1_150_000 : 3_200_000;
-    this.limit = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    this.disabled =
-      this.software || this.limit < 2048 || typeof Worker === "undefined" || !this.renderer.extensions.has("EXT_color_buffer_float");
-    this.fences = [];
+    this.disabled = this.software || !navigator.gpu || typeof Worker === "undefined";
+    this.version = -1;
+    this.generation = 0;
+    this.disposed = false;
+  }
+
+  // Camera changes preserve the hierarchy. Revision changes release it, even
+  // if its worker or a submitted batch has not yet finished.
+  cancel() {
+    ++this.generation;
+    this.pass = null;
+    this.studio.samples = 0;
+    if (this.canvas) this.canvas.style.display = "none";
   }
 
   release() {
-    const gl = this.renderer.getContext();
-    for (const fence of this.fences) gl.deleteSync(fence);
-    this.fences.length = 0;
+    this.cancel();
+    this.version = -1;
     this.worker?.terminate();
     this.worker = null;
-    if (this.textures) for (const v of Object.values(this.textures)) v.dispose();
-    this.textures = null;
-    for (const pass of [this.integrate, this.display]) {
-      pass?.material.dispose();
-      pass?.geometry.dispose();
-    }
-    this.integrate = this.display = null;
-    for (const t of this.targets ?? []) t.dispose();
-    this.targets = null;
-    this.version = -1;
-    this.studio.samples = 0;
+    this.data = null;
+    this.skipped = false;
+    for (const b of Object.values(this.scene ?? {})) b.destroy();
+    this.scene = null;
+    this.path?.reset();
   }
 
-  start() {
-    const input = buildInput(this.studio);
+  closeDevice() {
+    this.path?.dispose();
+    this.path = null;
+    this.context?.unconfigure();
+    this.context = null;
+    this.canvas?.remove();
+    this.canvas = null;
+    this.device?.destroy();
+    this.device = null;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.release();
+    this.closeDevice();
+  }
+
+  fail(err) {
+    if (this.disposed || this.disabled) return;
+    this.disabled = true;
+    this.release();
+    this.closeDevice();
+    this.viewer.dirty = true;
+    console.warn("Studio preview retained", err);
+  }
+
+  async open() {
+    const device = await studioDevice();
+    if (this.disposed || this.disabled) return device.destroy();
+    this.device = device;
+    device.lost.then((e) => { if (device === this.device) this.fail(e.message); });
+    device.addEventListener("uncapturederror", (e) => { if (device === this.device) this.fail(e.error); });
+    const canvas = this.canvas = document.createElement("canvas");
+    Object.assign(canvas.style, {
+      position: "absolute", inset: "0", width: "100%", height: "100%", display: "none", pointerEvents: "none",
+    });
+    canvas.setAttribute("aria-hidden", "true");
+    this.viewer.renderer.domElement.after(canvas);
+    this.context = canvas.getContext("webgpu");
+    this.context.configure({
+      device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const path = new StudioPath(device, this.context);
+    try {
+      await path.init(true);
+      if (device === this.device) this.path = path;
+    } finally {
+      if (path !== this.path) path.dispose();
+    }
+  }
+
+  build() {
+    const parts = buildInput(this.studio);
     this.version = this.studio.version;
-    if (!input) return;
-    const worker = new Worker(new URL("./studio-worker.js", import.meta.url), { type: "module" });
-    this.worker = worker;
-    worker.onerror = (err) => {
-      if (this.worker !== worker) return;
-      console.warn("Studio preview retained", err.message);
-      this.release();
-      this.disabled = true;
-    };
-    worker.onmessage = ({ data }) => {
+    if (!parts) {
+      this.skipped = true;
+      return;
+    }
+    if (!this.opening) this.opening = this.open().catch((e) => this.fail(e));
+    const worker = this.worker = new Worker(new URL("./studio-worker.js", import.meta.url), { type: "module" });
+    worker.onmessage = ({data}) => {
       if (this.worker !== worker) return;
       worker.terminate();
       this.worker = null;
-      if (!data || Object.values(data).some((a) => a.length > this.limit * 8192)) return;
-      this.textures = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, texture(v)]));
-      this.integrate = screenPass(sampleFragment, {
-        ...this.textures,
-        unproject: this.studio.projection,
-        frame: this.studio.frame,
-        cameraPosition: this.viewer.camera.position,
-        iteration: 0,
-        jitter: new THREE.Vector2(),
-        pixelAngle: 0,
-        prior: null,
-        priorGuide: null,
-        contact: this.studio.shadowMap.texture,
-      });
-      this.display = screenPass(displayFragment, { baseGuide: null, radiance: null, samples: 1 });
+      this.data = data;
+      this.skipped = !data;
     };
-    worker.postMessage({ parts: input, frame: this.studio.frame.toArray() });
-  }
-
-  // At most two outstanding frames. Queuing every sample on a slower GPU
-  // can leave the user waiting for an old view after beginning an orbit.
-  available(gl) {
-    while (this.fences.length) {
-      const state = gl.clientWaitSync(this.fences[0], 0, 0);
-      if (state === gl.TIMEOUT_EXPIRED) break;
-      gl.deleteSync(this.fences.shift());
-      if (state === gl.WAIT_FAILED) throw new Error("Studio fence failed");
-    }
-    return this.fences.length < 2;
+    worker.onerror = (e) => {
+      if (this.worker === worker) this.fail(e.message);
+    };
+    // The original arrays belong to CAD picking and later animation frames.
+    worker.postMessage({parts, frame:this.studio.frame.toArray()});
   }
 
   step() {
-    if (this.disabled) return;
-    if (this.version !== this.studio.version) {
-      this.release();
-      this.start();
+    if (this.disabled || this.disposed || this.pass || this.skipped) return;
+    const {studio, viewer} = this;
+    if (this.version !== studio.version) this.build();
+    if (!this.path || this.worker || this.skipped) return;
+    if (!this.scene) {
+      this.scene = sceneBuffers(this.device, this.data);
+      this.data = null;
     }
-    if (!this.integrate || this.studio.samples >= 32) return;
-    const r = this.renderer;
-    const gl = r.getContext();
-    if (gl.isContextLost() || !this.available(gl)) return;
-    const screen = r.getDrawingBufferSize(new THREE.Vector2());
-    const scale = Math.min(1, this.limit / screen.x, this.limit / screen.y, Math.sqrt(this.pixelBudget / (screen.x * screen.y)));
-    const w = Math.max(1, Math.floor(scale * screen.x)),
-      h = Math.max(1, Math.floor(scale * screen.y));
-    if (!this.targets) {
-      this.targets = [0, 1].map(
-        () =>
-          new THREE.WebGLRenderTarget(w, h, {
-            type: THREE.HalfFloatType,
-            count: 2,
-            depthBuffer: false,
-          })
-      );
-    }
-    const n = this.studio.samples;
-    const old = this.targets[1 - (n % 2)],
-      next = this.targets[n % 2];
-    old.setSize(w, h);
-    next.setSize(w, h);
-    const u = this.integrate.material.uniforms;
-    u.iteration.value = n;
-    u.pixelAngle.value = (2 * Math.tan(THREE.MathUtils.degToRad(this.viewer.camera.fov) / 2)) / h;
-    u.jitter.value.set((((n * 0.7548776662 + 0.5) % 1) - 0.5) / w, (((n * 0.569840291 + 0.5) % 1) - 0.5) / h);
-    u.prior.value = old.textures[0];
-    u.priorGuide.value = old.textures[1];
-    const target = r.getRenderTarget();
-    const handler = r.debug.onShaderError;
-    let failed = false;
-    r.debug.onShaderError = () => {
-      failed = true;
-    };
+    const {camera} = viewer;
+    const {x,y} = studio.resolution;
+    const scale = Math.min(1, Math.sqrt(this.pixelBudget / (x*y)), this.device.limits.maxTextureDimension2D / Math.max(x,y));
+    const w = Math.max(1,Math.round(x*scale)), h = Math.max(1,Math.round(y*scale));
+    if (this.canvas.width !== w) this.canvas.width = w;
+    if (this.canvas.height !== h) this.canvas.height = h;
+    this.path.assembly(this.scene, camera.matrixWorld.elements, studio.frame.toArray(),
+      camera.fov, w, h, camera.projectionMatrix.elements);
+    const generation = ++this.generation;
+    const current = () => this.generation === generation && this.version === viewer.revision &&
+      !viewer.dirty && !viewer.playing && !viewer.loading && viewer.drawingStudio && !document.hidden;
+    const pass=this.pass=new StudioFrame(this.path,current,n=>{
+      studio.samples=n;
+      this.canvas.style.display="block";
+    });
+    this.run(pass,false);
+  }
+
+  // A view that becomes hidden mid-pass can resume on the next visible tick.
+  async run(pass,full) {
     try {
-      r.setRenderTarget(next);
-      if (n === 0 && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("Studio framebuffer unavailable");
-      r.render(this.integrate, this.viewer.camera);
-      r.setRenderTarget(target);
-      this.studio.samples++;
-      if (n >= 3) this.present();
-      if (failed) throw new Error("Shader compilation failed");
-      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      if (fence) {
-        this.fences.push(fence);
-        // Before the first display pass we only draw offscreen. WebKit
-        // may otherwise wait for a canvas update before submitting these.
-        gl.flush();
-      }
-    } finally {
-      r.debug.onShaderError = handler;
-      r.setRenderTarget(target);
+      const valid=await (full?pass.finish():pass.render());
+      if (pass===this.pass && valid && pass.current()) return true;
+      if (pass===this.pass) this.cancel();
+    } catch(e) {
+      if (pass===this.pass) this.fail(e);
     }
+    return false;
+  }
+
+  finish() {
+    return this.pass ? this.run(this.pass,true) : false;
   }
 
   present() {
-    const n = this.studio.samples;
-    if (!this.display || !n) return;
-    const current = this.targets[(n - 1) % 2];
-    const u = this.display.material.uniforms;
-    u.baseGuide.value = current.textures[1];
-    u.radiance.value = current.textures[0];
-    u.samples.value = n;
-    this.renderer.render(this.display, this.viewer.camera);
+    if (this.studio.samples) this.path.draw(this.studio.samples - 1, true, false);
   }
 }

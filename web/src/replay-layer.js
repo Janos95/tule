@@ -66,7 +66,10 @@ export function singleMesh(meta) {
 }
 
 export function rigidPlacement(pages, m, frames) {
-  if (!m || !pages.every(p => !p.events && !p.first && p.stop === frames)) return false;
+  return isRigid(m) && pages.every(p => !p.events && !p.first && p.stop === frames);
+}
+function isRigid(m) {
+  if (!m || !m.every(Number.isFinite)) return false;
   for (let i=0; i<3; i++) for (let j=i; j<3; j++) {
     const dot = m[i*4]*m[j*4]+m[i*4+1]*m[j*4+1]+m[i*4+2]*m[j*4+2];
     if (Math.abs(dot - +(i===j)) > 1e-6) return false;
@@ -92,4 +95,86 @@ export function floorBasis(m,bounds,span) {
     key: [x,y,z,h],
     axes: [a,b,c,cos, y*c-z*b,z*a-x*c,x*b-y*a,sin],
   };
+}
+// Use the main moving body's axes for the entire search. A long axis-aligned
+// slot can occupy hundreds of overlapping world-space boxes after a rotation.
+// All geometry still participates. Only a proper rigid transform preserves the
+// ray parameter and the scale of the point-to-surface offsets.
+export function replaySpace(pages, poses) {
+  const counts = new Uint32Array(poses.length);
+  let body = -1;
+  for (const page of pages) {
+    const k = page.body;
+    if (poses[k] && page.count) {
+      counts[k] += page.count;
+      if (body < 0 || counts[k] > counts[body]) body = k;
+    }
+  }
+  if (body < 0 || !isRigid(poses[body])) return null;
+  return { body, matrix: Float32Array.from(poses[body]) };
+}
+
+// The first three rows place a point. The last three transform its normal.
+// Premultiplying both by the same inverse rotation preserves non-uniform
+// scales on other bodies, which cannot themselves serve as the reference.
+export function replayMatrix(matrices, body, space) {
+  const begin = body * 24;
+  const m = matrices.slice(begin, begin + 24);
+  if (!space) return m;
+  if (space.body === body) {
+    m.fill(0);
+    m[0] = m[5] = m[10] = m[12] = m[17] = m[22] = 1;
+    return m;
+  }
+  const a = space.matrix;
+  for (const offset of [0, 12]) {
+    for (let i = 0; i < 3; ++i) {
+      for (let j = 0; j < 4; ++j) {
+        let v = 0;
+        for (let k = 0; k < 3; ++k) {
+          let t = matrices[begin + offset + k * 4 + j];
+          if (!offset && j === 3) t -= a[k * 4 + 3];
+          v += a[k * 4 + i] * t;
+        }
+        m[offset + i * 4 + j] = v;
+      }
+    }
+  }
+  return m;
+}
+
+// Repeated missed refreshes are expensive on high-DPI displays. A preview
+// can use fewer pixels while moving. Keep all geometry and the same camera.
+// Never change the resolution or sample sequence of a stationary view.
+export class MotionScale {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.scale = 1;
+    this.pending = [];
+  }
+
+  frame(now) {
+    const times = this.pending;
+    if (now - times.at(-1) > 120) {
+      times.length = 0;
+      this.scale = 1;
+    }
+    times.push(now);
+    if (times.length >= 7) {
+      const elapsed = times.at(-1) - times[0];
+      const missed = times.slice(1).filter((t,i)=>t-times[i]>23).length;
+      if (elapsed > 132 && missed >= 3 && this.scale > .5) {
+        this.scale = Math.max(.5, this.scale * .70);
+        times.length = 0;
+      } else times.shift();
+    }
+    return this.scale;
+  }
+
+  size(w,h) {
+    if(this.scale===1)return [w,h];
+    const s=Math.min(1,Math.max(this.scale,Math.sqrt((960*540)/(w*h))));
+    return [Math.max(1,Math.round(w*s)),Math.max(1,Math.round(h*s))];
+  }
 }

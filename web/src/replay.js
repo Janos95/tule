@@ -205,6 +205,10 @@ export class Replay {
   setStudio(on) {
     this.studio=!!on;
     if(this.renderer)this.renderer.studio=this.studio;
+    if(!on) {
+      this.renderer?.dropScene?.();
+      this.renderer?.path?.reset();
+    }
     this.ui.studio.setAttribute("aria-pressed",String(this.studio));
     this.ui.studio.title="Studio lighting · "+(this.renderer?.kind||"Preview");
     this.invalidate();
@@ -260,7 +264,8 @@ export class Replay {
     this.ui.play.setAttribute("aria-label",value?"Pause":"Play");
     if(value){
       this.renderer?.cancelRefinement?.();
-      if(!this.renderer?.rigid)this.renderer?.dropScene?.();
+      this.dirty=true;
+      if(!this.renderer?.rigid)this.renderer?.dropScene?.(this.studio);
     }
     else if(this.frame>=0)this.options.change(this.frame,this.studio);
     this.kick();
@@ -280,14 +285,14 @@ export class Replay {
     if(ui.label.textContent!==text)ui.label.textContent=text;
   }
 
-  resize() {
+  resize(orbitTime) {
     const {ui,renderer:r,orbit}=this;
     const w=Math.max(1,ui.view.clientWidth),h=Math.max(1,ui.view.clientHeight);
     const dpr=cap(devicePixelRatio,1,2);
     const max=r.kind==="WebGPU"?3200000:2100000;
     const k=Math.min(dpr,4096/Math.max(w,h),Math.sqrt(max/(w*h)));
     orbit.resize(w/h);
-    r.resize(Math.max(1,Math.round(k*w)),Math.max(1,Math.round(k*h)));
+    r.resize(Math.max(1,Math.round(k*w)),Math.max(1,Math.round(k*h)),orbitTime);
   }
 
   draw(now) {
@@ -324,7 +329,7 @@ export class Replay {
     const t=this.wanted;
     if(this.dirty||t!==this.frame){
       r.cancelRefinement?.();
-      if(this.dirty)this.resize();
+      if(this.dirty)this.resize(!this.playing && t===this.frame ? now : null);
       const {pages,motion}=this.active;
       for(const page of pages)page.seek(t);
       placements(m,motion,t,this.poses);
@@ -353,7 +358,7 @@ export class Replay {
       if(this.failure||this.waiting)return;
       const frame=(this.playing?this.frame:this.wanted)+1;
       ui.image.disabled=true;
-      if(!this.playing&&!this.settled())this.notice("Refining image…");
+      if(!this.playing&&(!this.settled()||this.renderer?.traced))this.notice("Refining image…");
       try {
         const image=await this.image(true);
         image?.toBlob(blob=>{
@@ -425,6 +430,10 @@ export class Replay {
         await new Promise(requestAnimationFrame);
       }
       if(target!==this.frame)return null;
+      if(this.studio && this.renderer.traced) {
+        if(!await this.renderer.finish() || this.closed || this.dirty || this.playing ||
+          this.wanted!==target || this.frame!==target)return null;
+      }
     }
     return this.picture();
   }
