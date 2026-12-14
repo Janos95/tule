@@ -15,4 +15,21 @@ A part's `material` dict can include a clear `coat` from 0 to 1, `emission` from
 
 In a browser script, call `await tule.ready()`, then `tule.studio(true)` and `await tule.captureStudio()` to get the view as a PNG data URL. The image includes the current camera, visible parts and shadows. A motion study uses its interactive rendering while playing. Pause it for a still with reflections.
 
-The viewer defaults to CAD unless the output or link asks for Studio. Tracing needs WebGL 2 with floating point render targets, a hardware GPU and a scene within the viewer's memory budget. The fast Studio view remains available when tracing is unavailable. The command-line `tule screenshot` uses its own renderer.
+Parts, assemblies and sequences default to CAD unless the output or link asks for Studio. Their Studio renderer uses Three.js and WebGL 2. On a hardware GPU with floating point render targets, pausing for 240 ms starts a worker that builds a tree of bounding boxes for the visible triangles. The GPU follows reflections and transmission through thin glass and refines the image up to 32 samples per pixel. The fast preview remains available if tracing exceeds the device budget.
+
+## Replays
+
+`outputs.replay` starts in Studio. It loads mesh changes and body placements around the playhead. WebGPU rasterizes the visible surfaces and estimates reflections and shadows during playback. After you pause or stop moving the camera, the renderer traces secondary rays against the triangles in that frame, including geometry outside the view. The resolution and amount of refinement depend on device limits. Large scenes can use multisampling alone. Browsers without accelerated WebGPU use the WebGL 2 preview.
+
+Choose the camera button to save a PNG without the controls. During playback it saves the displayed frame. Pause first to wait for the best available image. The browser API uses the same frame numbers as the viewer.
+
+```js
+await tule.ready()
+await tule.replay({ frame: 15 })
+tule.studio(true)
+const png = await tule.captureStudio({ refine: true })
+const { frame, kind, samples, traced, settled } = tule.replay()
+const link = tule.viewLink()
+```
+
+`settled` means the paused view has finished refining. Check `traced` for ray tracing. A new seek, resumed playback or closing the replay cancels a pending still and can return `null`. Omit `refine` for the current preview. `tule screenshot` uses a separate technical renderer. For recording examples, materials and camera settings see `tule docs replay`.

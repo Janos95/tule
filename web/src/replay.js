@@ -21,6 +21,7 @@ const template = `
     <div class="rp-toolbar">
       <button class="rp-studio" aria-pressed="true" title="Toggle Studio lighting">${icon("M8 2Q8 9 1.5 9 8 9 8 16 8 9 14.5 9 8 9 8 2ZM15 12v6m-3-3h6")}Studio</button>
       <button class="rp-fit" title="Reset camera (F)" aria-label="Reset camera">${icon("M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5M8 8h4v4H8z")}</button>
+      <button class="rp-image" title="Save frame as PNG" aria-label="Save frame as PNG" disabled>${icon("M2.5 6h4l1.5-2.5h4L13.5 6h4v10.5h-15ZM13.2 11.1a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 1 1 6.4 0")}</button>
       <button class="rp-link" title="Copy link to this frame and camera" aria-label="Copy view link">${icon("m8 12 4-4m-1-2 2-2a3.5 3.5 0 0 1 5 5l-2 2M9 14l-2 2a3.5 3.5 0 0 1-5-5l2-2")}</button>
       <button class="rp-full" title="Full screen" aria-label="Full screen">${icon("M2.5 8V2.5H8M12 2.5h5.5V8m0 4v5.5H12m-4 0H2.5V12")}</button>
     </div>
@@ -100,7 +101,7 @@ export class Replay {
     this.closed=false;
     this.frame=-1;
     this.draws=0;
-    this.wanted=0; this.speed=1; this.playing=false; this.pending=0;
+    this.wanted=0; this.speed=1; this.playing=false;
     this.ui={};
     root.className="replay";
     root.innerHTML=template;
@@ -257,7 +258,10 @@ export class Replay {
     this.t0=0;
     this.ui.play.innerHTML=value?pauseIcon:playIcon;
     this.ui.play.setAttribute("aria-label",value?"Pause":"Play");
-    if(value){this.renderer?.cancelRefinement?.();this.renderer?.dropScene?.();}
+    if(value){
+      this.renderer?.cancelRefinement?.();
+      if(!this.renderer?.rigid)this.renderer?.dropScene?.();
+    }
     else if(this.frame>=0)this.options.change(this.frame,this.studio);
     this.kick();
   }
@@ -330,7 +334,7 @@ export class Replay {
       this.dirty=false;
       this.update(t);
       this.notice("");
-      if(!this.presented){this.presented=true;this.options.present();}
+      if(!this.presented){this.presented=true;this.ui.image.disabled=false;this.options.present();}
       if(!this.playing)this.options.change(t,this.studio);
       if(t===m.frames-1&&this.playing)this.play(false);
     }
@@ -345,6 +349,21 @@ export class Replay {
     this.on(ui.back,"click",()=>this.seek(this.wanted-1)?.catch(()=>{}));
     this.on(ui.forward,"click",()=>this.seek(this.wanted+1)?.catch(()=>{}));
     this.on(ui.studio,"click",()=>this.setStudio(!this.studio));
+    this.on(ui.image,"click",async()=>{
+      if(this.failure||this.waiting)return;
+      const frame=(this.playing?this.frame:this.wanted)+1;
+      ui.image.disabled=true;
+      if(!this.playing&&!this.settled())this.notice("Refining image…");
+      try {
+        const image=await this.image(true);
+        image?.toBlob(blob=>{
+          if(blob)this.options.save(blob,this.options.name.split("/").pop()+"-"+frame+".png");
+        });
+      } finally {
+        ui.image.disabled=false;
+        if(!this.failure&&!this.waiting)this.notice("");
+      }
+    });
     this.on(ui.fit,"click",()=>{this.orbit.set();this.invalidate();});
     this.on(ui.full,"click",()=>document.fullscreenElement?document.exitFullscreen():this.root.requestFullscreen());
     this.on(ui.speed,"change",()=>{this.speed=Number(ui.speed.value);this.t0=0;});
@@ -385,10 +404,29 @@ export class Replay {
     });
   }
 
+  settled(){
+    if(!this.presented||this.failure||this.frame!==this.wanted||this.waiting||this.dirty||
+        this.playing||this.switching||this.closed||!this.renderer)return false;
+    return !this.studio||(this.renderer.settled?.()??true);
+  }
+  picture(){
+    if(!this.renderer||!this.presented||this.closed)return null;
+    this.renderer.presentAgain?.();
+    return this.canvas;
+  }
   capture(){
-    if(!this.renderer||!this.presented)return null;
-    if(this.renderer.presentAgain)this.renderer.presentAgain();
-    return this.canvas.toDataURL("image/png");
+    return this.picture()?.toDataURL("image/png")??null;
+  }
+  async image(refine){
+    if(refine&&!this.playing){
+      const target=this.wanted;
+      while(!this.settled()){
+        if(this.closed||this.failure||this.playing||target!==this.wanted)return null;
+        await new Promise(requestAnimationFrame);
+      }
+      if(target!==this.frame)return null;
+    }
+    return this.picture();
   }
   viewLink(){
     const u=new URL(location.href),c=this.orbit.options();
@@ -401,7 +439,7 @@ export class Replay {
   state(){
     const r=this.renderer;
     return {frame:this.frame+1,frames:this.m?.frames,playing:this.playing,waiting:!!this.waiting,studio:this.studio,
-      speed:this.speed,kind:r?.kind,samples:r?.samples,traced:r?.traced,triangles:r?.triangles,draws:this.draws,
+      speed:this.speed,kind:r?.kind,samples:r?.samples,traced:r?.traced,settled:this.settled(),triangles:r?.triangles,draws:this.draws,
       width:r?.width,height:r?.height,packets:this.stream?.packets.size,bytes:this.stream?.bytes,error:this.failure};
   }
   close(){

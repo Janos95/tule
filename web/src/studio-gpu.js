@@ -1,6 +1,8 @@
 import * as THREE from "three";
-import { ReplayLayer } from "./replay-layer.js";
+import { ReplayLayer, singleMesh, rigidPlacement, floorBasis } from "./replay-layer.js";
 import { geometry, ground, blur, moving, present, indirect, resolve } from "./replay-wgsl.js";
+
+const RAY_SAMPLES = 32, PREVIEW_SAMPLES = 6;
 
 // A measured response for each finish. Other projects can tint the metal or
 // use ordinary painted surfaces with the same lighting and shadow passes.
@@ -68,7 +70,9 @@ export class StudioGPU {
     this.cache = new Map();
     this.textures = [];
     this.matrices = new Float32Array(meta.bodies.length * 24);
-    this.values = new Float32Array(36);
+    this.values = new Float32Array(56);
+    this.single = singleMesh(meta);
+    this.rigid = false;
     const b = meta.bounds;
     this.scale = Math.max(.0001, b[3]-b[0], b[4]-b[1], b[5]-b[2]);
     this.aspect = 1;
@@ -193,6 +197,7 @@ export class StudioGPU {
     this.samples=0;
     this.rayGroup=null;
     this.shadowFrame = -1;
+    this.shadowKey = null;
   }
 
   release(page) {
@@ -239,13 +244,26 @@ export class StudioGPU {
       const e=n.elements;
       this.matrices.set([e[0],e[3],e[6],0,e[1],e[4],e[7],0,e[2],e[5],e[8],0],24*i+12);
     }
+    this.basis = null;
+    if (this.rigid) {
+      u.set(this.matrices.subarray(0,12),36);
+      this.basis = floorBasis(this.matrices,b,extent*1.28);
+      if (this.basis) {
+        u.set(this.basis.axes,48);
+        u[20]=this.matrices[3]; u[21]=this.matrices[7];
+      }
+    }
+    if (!this.basis) u.fill(0,48);
+    if (!this.rigid) u.fill(0,36,48);
     this.device.queue.writeBuffer(this.uniform,0,u);
     this.device.queue.writeBuffer(this.poses,0,this.matrices);
   }
 
   render(view, pages, poses, frame, pass=null, playing=false) {
     const d=this.device;
-    if (this.frame!==frame) this.dropScene();
+    const rigid = this.single && rigidPlacement(pages,poses[0],this.meta.frames);
+    if (this.frame!==frame && !(this.rigid && rigid)) this.dropScene();
+    this.rigid = rigid;
     this.camera(view,poses);
     if(pass){
       const {index,rays}=pass;
@@ -277,13 +295,15 @@ export class StudioGPU {
       pass.end();
     };
     let layer;
-    if(playing && this.studio && count>=this.layer.threshold){
+    if(playing && !this.rigid && this.studio && count>=this.layer.threshold){
       layer=this.layer.select(active,this.matrices,this.values,frame);
     } else this.layer.clear();
     this.layerTargets(enc,draw,layer,this.draw,this.geo,[this.hit,this.position],this.depth);
-    if(this.studio && this.meta.ground!=null && (this.shadowFrame!==frame || layer?.bake)){
+    const reuseMap = this.basis && this.shadowKey && this.shadowKey.every((q,i)=>q===this.basis.key[i]);
+    if(this.studio && this.meta.ground!=null && !reuseMap && (this.shadowFrame!==frame || layer?.bake)){
       this.layerTargets(enc,draw,layer,this.shadow,this.lightSpace,[this.map]);
       this.shadowFrame=frame;
+      this.shadowKey=this.basis?.key;
     }
     const compute=(pipeline,group,w,h)=>{
       const pass=enc.beginComputePass();
@@ -353,7 +373,8 @@ export class StudioGPU {
     const replay=[];
     const transfer=[];
     for(const page of pages) if (poses[page.body] && page.count) {
-      const matrix=this.matrices.slice(page.body*24,(page.body+1)*24);
+      const matrix=this.rigid ? new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0, 1,0,0,0,0,1,0,0,0,0,1,0]) :
+        this.matrices.slice(page.body*24,(page.body+1)*24);
       const vertices=page.vertices.slice();
       const indices=page.live.slice(0,page.count*3);
       replay.push({matrix,vertices,indices});
@@ -376,8 +397,8 @@ export class StudioGPU {
     worker.postMessage({replay,limit},transfer);
   }
 
-  // Keep the last hierarchy across camera changes. A new simulation step
-  // invalidates it immediately, so rays never sample an older stock state.
+  // Keep the last hierarchy across camera changes and rigid placement of
+  // a single fixed mesh. Any stock change invalidates it immediately.
   dropScene(){
     this.worker?.terminate();
     this.worker=null;
@@ -392,6 +413,13 @@ export class StudioGPU {
     cancelAnimationFrame(this.raf);
   }
 
+  settled(){
+    // A short antialiasing pass can complete while the worker still builds
+    // the hierarchy. Only accept it as final if rays cannot run on this view.
+    return this.traced ? this.samples>=RAY_SAMPLES :
+      (!this.triangles||!!this.tooLarge) && this.samples>=PREVIEW_SAMPLES;
+  }
+
   refine(view,pages,poses,frame) {
     this.cancelRefinement();
     this.timer=setTimeout(()=>{
@@ -402,7 +430,7 @@ export class StudioGPU {
         if(this.closed||this.refining!==sample||this.frame!==frame)return;
         if(this.inFlight){this.raf=requestAnimationFrame(sample);return;}
         if(this.scene&&!tracing){tracing=true;index=0;}
-        if(index>=(tracing?32:6))return;
+        if(index>=(tracing?RAY_SAMPLES:PREVIEW_SAMPLES))return;
         this.prepareSamples();
         this.render(view,pages,poses,frame,{index:index++,rays:tracing});
         this.device.queue.onSubmittedWorkDone().then(()=>{

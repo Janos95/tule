@@ -2,7 +2,7 @@
 // The inputs are copies. The original part indices remain available to CAD
 // picking while the hierarchy is constructed. Point and normal textures
 // keep shared vertices, including separate normals on sharp edges.
-const BINS = 12;
+const BINS = 8;
 const LEAF = 6;
 const DEPTH = 28;
 const WIDTH = 2048;
@@ -110,8 +110,16 @@ function hierarchy(centre, low, high, order, faces) {
       X = -x,
       Y = -x,
       Z = -x;
+    let minCX = Infinity, minCY = Infinity, minCZ = Infinity;
+    let maxCX = -Infinity, maxCY = -Infinity, maxCZ = -Infinity;
     for (let j = begin; j < end; ++j) {
       const i = 3 * order[j];
+      minCX = Math.min(minCX, centre[i]);
+      minCY = Math.min(minCY, centre[i + 1]);
+      minCZ = Math.min(minCZ, centre[i + 2]);
+      maxCX = Math.max(maxCX, centre[i]);
+      maxCY = Math.max(maxCY, centre[i + 1]);
+      maxCZ = Math.max(maxCZ, centre[i + 2]);
       x = Math.min(x, low[i]);
       y = Math.min(y, low[i + 1]);
       z = Math.min(z, low[i + 2]);
@@ -139,9 +147,18 @@ function hierarchy(centre, low, high, order, faces) {
     let cost = Infinity,
       axis = 0,
       mid = 0;
-    // Bin centroids along each axis, then minimize the sum of the two
-    // surface areas weighted by the number of triangles on each side.
-    for (let d = 0; d < 3; ++d) {
+    // A midpoint split on the longest centroid range avoids three binning
+    // passes over millions of triangles at each upper level. Centroid bounds
+    // matter here. Thin CSG fragments can span the entire parent box.
+    const coarse = end - begin >= 32;
+    if (coarse) {
+      const dx = maxCX - minCX, dy = maxCY - minCY, dz = maxCZ - minCZ;
+      axis = dx >= dy && dx >= dz ? 0 : dy >= dz ? 1 : 2;
+      mid = .5 * (axis === 0 ? minCX + maxCX : axis === 1 ? minCY + maxCY : minCZ + maxCZ);
+      cost = 0;
+    }
+    // Close to leaves, minimize area weighted by the number of primitives.
+    for (let d = 0; !coarse && d < 3; ++d) {
       const origin = nodes[offset + d],
         span = nodes[offset + 4 + d] - origin;
       if (span < 1e-9) continue;

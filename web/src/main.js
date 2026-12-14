@@ -1041,6 +1041,7 @@ async function showPage(o, v) {
     }
     replay = new Replay(body, {
       name: o.id, frame: state.frame, index: () => readFile(v.f), read,
+      save,
       camera: camera && { ...camera, width: camera.distance }, studio: params.get("studio") !== "0",
       present: () => { state.drawn = "page"; },
       failed: () => { state.drawn = null; },
@@ -1518,8 +1519,8 @@ window.tule = {
     if (on !== undefined) chooseStudio(on);
     return viewer?.studioState() ?? null;
   },
-  async captureStudio() {
-    if (replay) return replay.capture();
+  async captureStudio({ refine = false } = {}) {
+    if (replay) return (await replay.image(refine))?.toDataURL("image/png") ?? null;
     await studioReady;
     return (await viewer?.studioImage())?.toDataURL("image/png") ?? null;
   },
@@ -1543,7 +1544,7 @@ window.tule = {
     if (s && !sec) throw new Error('a section is "y:120", "z:900:flip" or {axis: "x" | "y" | "z", offset: mm, flip: false}');
     return setSection(sec);
   },
-  viewLink: () => (viewer ? viewLink() : null),
+  viewLink: () => (viewer || replay ? viewLink() : null),
   ready: () =>
     new Promise((resolve, reject) => {
       const check = () => {

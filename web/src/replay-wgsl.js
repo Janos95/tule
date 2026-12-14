@@ -6,6 +6,7 @@ export const shared = /* wgsl */ `
 struct View {
   center: vec4f, right: vec4f, up: vec4f, eye: vec4f,
   screen: vec4f, floor: vec4f, light: vec4f, sample: vec4f, rig:vec4f,
+  modelX:vec4f, modelY:vec4f, modelZ:vec4f, floorX:vec4f, floorY:vec4f,
 }
 struct Pose { x:vec4f, y:vec4f, z:vec4f, nx:vec4f, ny:vec4f, nz:vec4f }
 struct Finish { color:vec4f, surface:vec4f }
@@ -23,6 +24,13 @@ fn view(q:vec3f) -> vec3f {
 fn plane(p:vec2f) -> vec3f {
   let off=(p-.5*v.screen.xy)*v.screen.z;
   return v.center.xyz + off.x*v.right.xyz - off.y*v.up.xyz;
+}
+fn verticalMap() -> bool {
+  return abs(v.floorX.w)+abs(v.floorY.w)>.5;
+}
+fn floorSpace(d:vec2f) -> vec2f {
+  let c=v.floorX.w; let s=v.floorY.w;
+  return vec2f(c*d.x+s*d.y,c*d.y-s*d.x);
 }
 fn sky(uv:vec2f) -> vec3f {
   if(v.sample.w>.5){
@@ -76,7 +84,10 @@ struct Surface { @location(0) normal:vec4f, @location(1) local:vec4f }
   let m=poses[k]; let q=vec4f(p,1.);
   let w=vec3f(dot(q,m.x),dot(q,m.y),dot(q,m.z));
   let h=max(0.,w.z-v.floor.z);
-  let uv=(w.xy-h*v.light.xy-v.floor.xy)*v.floor.w;
+  var uv=(w.xy-h*v.light.xy-v.floor.xy)*v.floor.w;
+  if(verticalMap()){
+    uv=vec2f(dot(p,v.floorX.xyz),dot(p,v.floorY.xyz))*v.floor.w;
+  }
   return vec4f(uv.x,uv.y,h*v.floor.w*.5,1.);
 }
 @fragment fn footprint(@builtin(position) p:vec4f) -> @location(0) vec4f {
@@ -94,11 +105,12 @@ export const ground = shared + /* wgsl */ `
 // contact shadows around feet before opening up under the rest of the body.
 fn occluder(pos:vec2f, ray:vec2f, offset:f32) -> f32 {
   let dim=vec2f(textureDimensions(footprint));
+  let dir=select(ray,floorSpace(ray+v.light.xy),verticalMap());
   var h=.0002;
   var step=.0035;
   for(var i=0;i<19;i++){
     let t=h+step*offset;
-    let p=pos+t*ray;
+    let p=pos+t*dir;
     if(all(abs(p)<vec2f(1.))){
       let q=vec2f(p.x,-p.y)*.5+.5;
       let a=textureLoad(footprint,vec2i(q*dim),0).xy;
@@ -120,7 +132,8 @@ fn occluder(pos:vec2f, ray:vec2f, offset:f32) -> f32 {
   if(v.screen.w<.5 || v.eye.z<.01){textureStore(out,xy,vec4f(0));return;}
   let p=(vec2f(xy)+.5)*v.screen.xy/vec2f(dims);
   let w=plane(p);
-  let pos=(w.xy+v.eye.xy*((v.floor.z-w.z)/v.eye.z)-v.floor.xy)*v.floor.w;
+  let ground=(w.xy+v.eye.xy*((v.floor.z-w.z)/v.eye.z)-v.floor.xy)*v.floor.w;
+  let pos=select(ground,floorSpace(ground),verticalMap());
   if(any(abs(pos)>vec2f(1.65))){textureStore(out,xy,vec4f(0));return;}
   var sum=vec2f(0.);
   let a=noise(vec2f(xy))*6.2831853;
@@ -428,9 +441,8 @@ fn luma(color:vec4f) -> f32 {
 }
 `;
 
-// Paused mode. Ray/triangle tests use a world-space hierarchy of the exact
-// live draw list. Off-screen surfaces and the backs of the visible features
-// contribute to reflections and visibility.
+// Paused mode. Intersect the live draw list, including off-screen surfaces.
+// For one immutable mesh only, transform rays to its local coordinates.
 export const indirect = shared + /* wgsl */ `
 @group(0) @binding(1) var hits:texture_2d<f32>;
 @group(0) @binding(2) var depth:texture_depth_2d;
@@ -450,7 +462,16 @@ fn octa(k:u32)->vec3f {
   let n=vec3f(p,1.-abs(p.x)-abs(p.y));
   return normalize(vec3f(n.xy-select(vec2f(-1.),vec2f(1.),p>=vec2f(0.))*max(-n.z,0.),n.z));
 }
-fn nearest(o:vec3f,dir:vec3f,far:f32)->Contact {
+fn localHierarchy()->bool {
+  return dot(v.modelX.xyz,v.modelX.xyz)>.5;
+}
+fn nearest(origin:vec3f,direction:vec3f,far:f32)->Contact {
+  var o=origin; var dir=direction;
+  if(localHierarchy()){
+    let inverse=mat3x3f(v.modelX.xyz,v.modelY.xyz,v.modelZ.xyz);
+    o=inverse*(origin-vec3f(v.modelX.w,v.modelY.w,v.modelZ.w));
+    dir=inverse*direction;
+  }
   let inv=1./select(dir,vec3f(1.e-12),abs(dir)<vec3f(1.e-12));
   var stack:array<u32,32>;
   var top=0u;var ix=0u;
@@ -504,7 +525,10 @@ fn bounce(src:vec3f,d:vec3f,base:vec3f)->vec3f {
   if(hit.t>=far){return vec3f(0.);}
   let tri=faces[hit.face];
   let t=hit.bary;
-  let n=normalize(octa(points[tri.x].oct)*(1.-t.x-t.y)+octa(points[tri.y].oct)*t.x+octa(points[tri.z].oct)*t.y);
+  var n=normalize(octa(points[tri.x].oct)*(1.-t.x-t.y)+octa(points[tri.y].oct)*t.x+octa(points[tri.z].oct)*t.y);
+  if(localHierarchy()){
+    n=vec3f(dot(n,v.modelX.xyz),dot(n,v.modelY.xyz),dot(n,v.modelZ.xyz));
+  }
   let cosI=dot(n,-d);
   if(cosI<=0.){return vec3f(0.);}
   let q=normalize(n+v.eye.xyz*max(0.,cosI-dot(v.eye.xyz,n)));

@@ -3,8 +3,55 @@ import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import { indexOfReplay, decodePacket, placements, Faces } from "../src/replay-codec.js";
 import { buildReplayScene } from "../src/studio-worker.js";
-import { ReplayLayer } from "../src/replay-layer.js";
+import { ReplayLayer, singleMesh, rigidPlacement, floorBasis } from "../src/replay-layer.js";
 import { readPacket } from "../src/replay-stream.js";
+import { Replay } from "../src/replay.js";
+import { StudioGPU } from "../src/studio-gpu.js";
+
+test("waiting for a still distinguishes previews, completed rays and a budget fallback",()=>{
+  const renderer=Object.assign(Object.create(StudioGPU.prototype),{triangles:1000,samples:6,traced:false});
+  const replay=Object.assign(Object.create(Replay.prototype),{renderer,studio:true,presented:true,frame:4,wanted:4});
+  assert.equal(replay.settled(),false);
+  renderer.tooLarge=true;
+  assert.equal(replay.settled(),true);
+  renderer.tooLarge=false;
+  renderer.traced=true;
+  renderer.samples=31;
+  assert.equal(replay.settled(),false);
+  renderer.samples=32;
+  assert.equal(replay.settled(),true);
+  for(const flag of ["waiting","playing","failure","switching","dirty","closed"]){
+    replay[flag]=true;
+    assert.equal(replay.settled(),false);
+    replay[flag]=false;
+  }
+  replay.renderer={}; // WebGL preview
+  assert.equal(replay.settled(),true);
+  replay.wanted++;
+  assert.equal(replay.settled(),false);
+});
+
+test("a pending PNG does not capture a different seek or a later output",async(t)=>{
+  let finish,ready=false;
+  const old=globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame=callback=>{finish=callback;};
+  t.after(()=>{if(old)globalThis.requestAnimationFrame=old;else delete globalThis.requestAnimationFrame;});
+  const canvas={};
+  const renderer={settled:()=>ready};
+  const replay=Object.assign(Object.create(Replay.prototype),{renderer,canvas,studio:true,presented:true,frame:0,wanted:0});
+  assert.equal(await replay.image(false),canvas);
+  const waiting=replay.image(true);
+  ready=true;
+  replay.frame=replay.wanted=1;
+  finish();
+  assert.equal(await waiting,null);
+  assert.equal(await replay.image(true),canvas);
+  ready=false;
+  const closing=replay.image(true);
+  replay.closed=true;
+  finish();
+  assert.equal(await closing,null);
+});
 
 test("packet retries preserve the requested id through a dropped, incomplete or busy response",async()=>{
   const responses=[new TypeError("connection failed"),new ArrayBuffer(2),Object.assign(new Error(),{status:503}),new ArrayBuffer(5)];
@@ -53,6 +100,52 @@ test("seeking or closing cancels both active and delayed transfers",async()=>{
 
 const compressed = (...parts) => Uint8Array.from(gzipSync(Buffer.concat(parts.map(a => Buffer.from(a.buffer))))).buffer;
 const limits = {frames:500,window:4,bodies:2,materials:1};
+test("only invariant geometry and rigid poses qualify for an object-space hierarchy",()=>{
+  const blocks=[[0,2],[0,2]];
+  assert.equal(singleMesh({blocks,bodies:[{}]}),true);
+  assert.equal(singleMesh({blocks,bodies:[{},{}]}),false);
+  assert.equal(singleMesh({blocks:[[0,2],[0,3]],bodies:[{}]}),false);
+  const pages=[{first:0,stop:10},{first:0,stop:10}];
+  const m=Float32Array.from([0,-1,0,8, 1,0,0,2, 0,0,1,4]);
+  assert.equal(rigidPlacement(pages,m,10),true);
+  assert.equal(rigidPlacement(pages,null,10),false);
+  assert.equal(rigidPlacement(pages,m,15),false);
+  for(const change of [{events:new Uint32Array([0,1])},{first:1},{stop:8}]) {
+    assert.equal(rigidPlacement([pages[0],{...pages[1],...change}],m,10),false);
+  }
+  for(const x of [-1,.95,1.0001]){
+    const p=m.slice(); p[10]=x;
+    assert.equal(rigidPlacement(pages,p,10),false);
+  }
+});
+
+test("turntable floor coordinates follow translation and spin, a tilt or lift invalidates the height map",()=>{
+  const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-5, [a,b].join(" != "));
+  const bounds=[-100,-100,0,100,100,200];
+  let key=null;
+  // Inclined load with the contact plane fixed throughout the rotation.
+  for(let j=0;j<120;j++){
+    const theta=j*.15,c=Math.cos(theta),s=Math.sin(theta);
+    const m=new Float32Array([c,-.8*s,.6*s,11*c, s,.8*c,-.6*c,11*s, 0,.6,.8,5]);
+    const {key:k,axes}=floorBasis(m,bounds,256);
+    if(!key)key=k;
+    assert.deepEqual(k,key);
+    const u=axes[3],v=axes[7];
+    for(const [x,y,z] of [[5,10,15],[-16,-12,-20],[.42,.25,1.1]]){
+      const dx=m[0]*x+m[1]*y+m[2]*z;
+      const dy=m[4]*x+m[5]*y+m[6]*z;
+      near(u*dx+v*dy,axes[0]*x+axes[1]*y+axes[2]*z);
+      near(u*dy-v*dx,axes[4]*x+axes[5]*y+axes[6]*z);
+    }
+  }
+  const m=Float32Array.from([1,0,0,0,0,1,0,0,0,0,1,5]);
+  const flat=floorBasis(m,bounds,256).key;
+  assert.notDeepEqual(key,flat);
+  m[11]++;
+  assert.notDeepEqual(floorBasis(m,bounds,256).key,flat);
+  m[3]=2000;
+  assert.equal(floorBasis(m,bounds,256),null);
+});
 test("cached surfaces require identical visible faces, model pose and camera",()=>{
   const cache = new ReplayLayer(4);
   const stock={page:{version:0,body:0,count:7,stop:500}};

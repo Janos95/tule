@@ -3,6 +3,28 @@
 import * as THREE from "three";
 import { finishTable, studioAtlas } from "./studio-gpu.js";
 
+// Draw the studio sweep on the canvas so direct PNG captures include the
+// same backdrop and cast shadows that appear in the viewer.
+function sweep(soft) {
+  const material=new THREE.ShaderMaterial({
+    depthWrite:false,depthTest:false,
+    uniforms:{soft:{value:soft}},
+    vertexShader:`varying vec2 screen;
+      void main(){screen=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+    fragmentShader:`varying vec2 screen;
+      uniform bool soft;
+      void main(){
+        vec3 c=soft?mix(vec3(.96,.962,.966),vec3(.868,.875,.881),pow(screen.y,2.95)):
+          mix(vec3(.99,.99,.994),vec3(.946,.954,.965),smoothstep(-.5,.85,screen.y-.3*screen.x));
+        gl_FragColor=vec4(c,1.);
+      }`,
+  });
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(2,2),material);
+  mesh.frustumCulled=false;
+  mesh.renderOrder=-1;
+  return mesh;
+}
+
 const vertex = /* glsl */ `
 attribute float layer;
 varying vec3 N, pos;
@@ -50,9 +72,11 @@ export class ReplayGL {
 
   constructor(canvas,meta,bitmap){
     this.canvas=canvas;
-    this.r=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true,preserveDrawingBuffer:true});
+    this.r=new THREE.WebGLRenderer({canvas,antialias:true});
     this.kind="WebGL 2"; this.inFlight=0; this.samples=1; this.studio=true;
     this.scene=new THREE.Scene();
+    this.backdrop=sweep(meta.lighting==="soft");
+    this.scene.add(this.backdrop);
     this.cache=new Map();
     this.camera=new THREE.OrthographicCamera();
     const atlas=new THREE.Texture(bitmap);
@@ -156,12 +180,16 @@ export class ReplayGL {
     }
     if(this.floor) {
       this.floor.visible=this.studio&&eye[2]>0;
-      if(this.frame==null||total<500000||Math.abs(this.frame-frame)>=5){
+      if(this.floor.visible&&this.frame!==frame){
         this.r.shadowMap.needsUpdate=true;this.frame=frame;
       }
     }
     this.triangles=total;
     this.r.render(this.scene,c);
+  }
+
+  presentAgain(){
+    this.r.render(this.scene,this.camera);
   }
 
   dispose(){
@@ -170,6 +198,7 @@ export class ReplayGL {
     this.uniforms.table.value.dispose();
     this.uniforms.atlas.value.image.close();
     this.uniforms.atlas.value.dispose();
+    this.backdrop.geometry.dispose();this.backdrop.material.dispose();
     this.floor?.geometry.dispose();this.floor?.material.dispose();this.light?.dispose();
     this.r.dispose();
   }

@@ -51,6 +51,8 @@ For precomputed intervals and project archives, see `tule docs packets`.
 
 ## Inspect one frame
 
+In the browser, enter a frame number or choose a chapter. The arrow keys step by one frame. Hold Shift to step by a second. Space toggles playback. Press F to restore the original framing. The link button copies the output, frame, camera and lighting mode. The camera button saves a PNG. See `tule docs studio` for browser controls and scripted captures.
+
 Run `tule screenshot --output bore --frame 15 -o /tmp/feed.png` to check a pose from the machine. The CLI draws a technical view of the visible meshes. The Studio lighting and ray refinement run in the browser. The viewer and screenshots count from 1. Use `--frame -1` for the last frame.
 
 ```python

@@ -967,6 +967,8 @@ select.field-pick { height: 24px; max-width: 100%; font: inherit; font-size: var
 .replay button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; gap: 5px; }
 .replay button[hidden], .replay [hidden] { display: none; }
 .rp-toolbar button { background: color-mix(in srgb,var(--bg) 86%, transparent); border-color: var(--line); }
+.rp-toolbar button svg { width: 16px; height: 16px; fill: none; }
+.rp-toolbar button:disabled { opacity: .55; cursor: progress; }
 .replay .rp-studio { padding: 0 10px; font-weight: 500; }
 .rp-studio[aria-pressed=true] svg { color: var(--accent); }
 .replay button:hover, .replay select:hover, .replay button:focus-visible { background: var(--hover); border-color: var(--line-strong); }

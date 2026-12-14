@@ -45,3 +45,27 @@ else Codex.
 **Not covered:** adding the connector in ChatGPT's or Claude's own pages (sign-in and
 clicks), Tule's cloud machines and RunPod (machines are local containers), production
 data. Codex sessions appear in your Codex history.
+
+## Check a local geometry recording
+
+Run the built viewer in Chrome on a computer with a GPU. Give it a directory
+containing `scene.tgr` and all its `pNNNNNN.tgd` packets. Use the directory
+from before `tule replay push` if the project has an archive descriptor.
+The check serves the files inside Playwright and requires no account or upload.
+
+From the repository root, with Node and Chrome installed, run
+
+```sh
+npm ci --prefix web
+npm ci --prefix qa
+npm run build --prefix web
+node qa/replay.mjs --gpu --out scratch/gpu outputs/replay 1 30 90 30
+node qa/replay.mjs --gl --out scratch/gl outputs/replay 1 30 90 30
+```
+
+Frame numbers start at 1. Omit them to check the first, middle, last and
+first frame again. Each check waits for the final image and verifies the
+frame link and PNG size. `--gpu` requires WebGPU and full ray refinement on
+nonempty frames. `--gl` exercises the WebGL 2 fallback. Omit both flags to
+accept the best available mode. `--out` optionally saves the PNGs by frame
+number. The reported time includes seeking and refinement.
