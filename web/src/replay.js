@@ -295,11 +295,18 @@ export class Replay {
     });
   }
 
+  resetClock() {
+    // A queued animation frame can predate the input that started playback.
+    // Keep the same time origin as requestAnimationFrame, even on a busy tab.
+    this.requestedAt=performance.now();
+    this.t0=0;
+  }
+
   play(value) {
     if(this.closed)return;
     if(value&&this.wanted>=this.m.frames-1)this.wanted=0;
     this.playing=!!value;
-    this.t0=0;
+    this.resetClock();
     this.ui.play.innerHTML=value?pauseIcon:playIcon;
     this.ui.play.setAttribute("aria-label",value?"Pause":"Play");
     if(value){
@@ -340,7 +347,8 @@ export class Replay {
     // The first GPU submission can still be compiling or uploading.
     // Start the playback clock after that frame, so an immediate Play
     // does not consume the opening samples while the GPU is occupied.
-    if(r.inFlight>=2||(this.playing&&!this.t0&&r.inFlight)){this.kick();return;}
+    const starting=this.playing&&!this.t0;
+    if(r.inFlight>=2||(starting&&(r.inFlight||now<this.requestedAt))){this.kick();return;}
     if(this.playing&&!this.waiting){
       if(!this.t0){this.t0=now;this.start=this.wanted;}
       // RAF timestamps are quantized, e.g. 16.6, 16.7, 16.7 ms on a 60 Hz
@@ -421,7 +429,7 @@ export class Replay {
     });
     this.on(ui.fit,"click",()=>{this.orbit.set();this.invalidate();});
     this.on(ui.full,"click",()=>document.fullscreenElement?document.exitFullscreen():this.root.requestFullscreen());
-    this.on(ui.speed,"change",()=>{this.speed=Number(ui.speed.value);this.t0=0;});
+    this.on(ui.speed,"change",()=>{this.speed=Number(ui.speed.value);this.resetClock();});
     this.on(ui.chapter,"change",()=>this.seek(Number(ui.chapter.value))?.catch(()=>{}));
     this.on(ui.track,"input",()=>{
       this.play(false);

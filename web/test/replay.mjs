@@ -50,6 +50,25 @@ test("Play waits for the initial GPU frame before starting the replay clock", ()
   assert.deepEqual(shown, [1]);
 });
 
+test("a stale animation tick cannot count time from before Play", () => {
+  const shown = [];
+  const replay = Object.assign(Object.create(Replay.prototype), {
+    renderer: { inFlight: 0, render() {} }, frame: 0, wanted: 0, speed: 1, presented: true,
+    m: { frames: 60, fps: 60, window: 60, blocks: [[]], bodies: [] },
+    ui: { play: { setAttribute() {} } }, active: { w: 0, pages: [], motion: null },
+    orbit: { view() {}, resize() {} }, poses: [], kick() {}, resize() {},
+    update(t) { shown.push(t) }, notice() {},
+  });
+  const before = performance.now();
+  replay.play(true);
+  // The browser had already timestamped a frame when the main thread was busy.
+  replay.draw(before - 50);
+  const first = performance.now() + 1;
+  replay.draw(first);
+  replay.draw(first + 1000 / 60);
+  assert.deepEqual(shown, [0, 1]);
+});
+
 test("a pending PNG does not capture a different seek or a later output", async (t) => {
   let finish,
     ready = false;
