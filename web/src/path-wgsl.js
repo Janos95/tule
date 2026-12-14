@@ -13,8 +13,10 @@ struct Camera {
 // ray is cheap compared with a complete path. Stop when we are ahead
 // and resume at two rays per sample once the object catches up.
 fn floorSamples(count:u32)->u32 {
+  if(inMotion()){return 4u*count;}
   return max(2u*count,min(32u,8u*count));
 }
+fn inMotion()->bool{return v.modelZ.z>.5;}
 fn principal()->vec2f {
   return select(vec2f(0.),vec2f(v.modelX.w,v.modelY.w),v.screen.w>0.);
 }
@@ -62,6 +64,17 @@ fn sequence(p:u32,i:u32,b:u32)->vec2f {
   y^=(y>>8u)&0x00ff00ffu;
   return vec2f(owen(i,seed),owen(y,hash32(seed)));
 }
+// A two-dimensional lattice distributes the first ray directions and
+// lobe choices over neighbouring pixels. The small independent offset
+// breaks up repeating patterns. Stills use per-pixel Owen sequences.
+fn screenPoint(q:vec2u,step:u32)->vec2f {
+  let p=vec2f(q);
+  let a=vec2f(dot(p,vec2f(-.282515,.282713)),dot(p,vec2f(.286694,.432357)));
+  let b=vec2f(dot(p,vec2f(-.413426,.125744)),dot(p,vec2f(.010903,-.376742)));
+  let c=vec2f(dot(p,vec2f(.346899,.050716)),dot(p,vec2f(.463353,.265944)));
+  let d=vec2f(dot(p,vec2f(-.136125,.432802)),dot(p,vec2f(.180675,.307258)));
+  return select(select(a,b,(step&1u)>0u),select(c,d,(step&1u)>0u),step>=2u);
+}
 fn basis(n:vec3f)->mat3x3f {
   let a=normalize(cross(select(vec3f(0.,0.,1.),vec3f(0.,1.,0.),abs(n.z)>.93),n));
   return mat3x3f(a,cross(n,a),n);
@@ -95,9 +108,7 @@ struct Finish { color:vec4f, surface:vec4f }
 @group(0) @binding(1) var<storage,read> materials:array<Finish>;
 @group(0) @binding(2) var atlas:texture_2d<f32>;
 @group(0) @binding(3) var linear:sampler;
-struct Pose { x:vec4f, y:vec4f, z:vec4f, nx:vec4f, ny:vec4f, nz:vec4f }
-@group(0) @binding(11) var<storage,read> pose:array<Pose>;
-fn materialOf(k:u32)->u32 {return k&255u;}
+fn materialOf(k:u32,body:u32)->u32 {return k&255u;}
 fn tooling(u:f32)->f32{
   let q=fract(u);
   let i=floor(u);
@@ -125,7 +136,7 @@ fn modelSurface(k:u32,p:vec3f,n:vec3f,instance:u32)->Material {
   var finish=rough;
   if(cut) {
     let b=pose[instance];
-    let local=mat3x3f(b.nx.xyz,b.ny.xyz,b.nz.xyz)*(p-vec3f(b.x.w,b.y.w,b.z.w));
+    let local=modelPoint(p,b);
     let dir=vec3f(-local.y,local.x,0.);
     axis=vec3f(dot(dir,b.x.xyz),dot(dir,b.y.xyz),dot(dir,b.z.xyz));
     let radial=local.xy/max(.00001,length(local.xy));
@@ -199,7 +210,6 @@ fn panels(point:vec3f,dir:vec3f,rough:f32)->vec3f {
   return max(light,vec3f(.016));
 }
 
-
 // The neutral rig uses the same studio probe as the live machining view.
 // Convert reflection directions back to directions on the mirrored sphere.
 fn radiance(p:vec3f,d:vec3f,id:u32,diffuse:bool)->vec3f {
@@ -229,7 +239,7 @@ fn radiance(p:vec3f,d:vec3f,id:u32,diffuse:bool)->vec3f {
 
 const cad = /* wgsl */ `
 struct Finish {
-  color:vec4f, surface:vec4f, grain:vec4f, localX:vec4f, localY:vec4f, localZ:vec4f,
+  color:vec4f, surface:vec4f, grain:vec4f,
 }
 @group(0) @binding(1) var<storage,read> materials:array<Finish>;
 
@@ -258,13 +268,12 @@ fn timber(base:vec3f,p:vec3f,axis:vec3f,pixel:f32)->vec3f {
                +.15*(fibres-.5)*(1.-smoothstep(.25,1.8,pixel));
   return base*(1.+vec3f(.80,1.04,1.28)*weight);
 }
-fn materialOf(k:u32)->u32 {return k;}
+fn materialOf(k:u32,body:u32)->u32 {return body;}
 fn modelSurface(k:u32,p:vec3f,n:vec3f,instance:u32)->Material {
   let m=materials[k];
   var color=m.color.rgb;
   if(dot(m.grain.xyz,m.grain.xyz)>.5) {
-    let q=vec4f(p,1.);
-    let local=vec3f(dot(q,m.localX),dot(q,m.localY),dot(q,m.localZ));
+    let local=modelPoint(p,pose[instance]);
     color=timber(color,local,m.grain.xyz,v.rig.w*v.screen.z*length(p-v.center.xyz));
   }
   return Material(color,m.surface.x,m.surface.y,m.surface.z,m.surface.w,m.color.w,vec3f(0.));
@@ -308,6 +317,11 @@ fn radiance(p:vec3f,d:vec3f,id:u32,diffuse:bool)->vec3f {
 `;
 
 const surface = /* wgsl */ `
+struct Pose { x:vec4f, y:vec4f, z:vec4f, nx:vec4f, ny:vec4f, nz:vec4f }
+@group(0) @binding(11) var<storage,read> pose:array<Pose>;
+fn modelPoint(p:vec3f,b:Pose)->vec3f {
+  return mat3x3f(b.nx.xyz,b.ny.xyz,b.nz.xyz)*(p-vec3f(b.x.w,b.y.w,b.z.w));
+}
 struct Material {
   color:vec3f, metal:f32, rough:f32, coat:f32, emission:f32, opacity:f32, tangent:vec3f,
 }
@@ -361,13 +375,19 @@ fn shadow(o:vec3f,d:vec3f,u:vec2f)->f32 {
   var d=-v.eye.xyz;
   if(v.screen.w>0.){d=normalize(dp+d*v.screen.w);}else{o+=dp;}
   let sample=u32(v.sample.x);
-  let seed=gid.x+gid.y*65537u;
+  var seed=gid.x+gid.y*65537u;
   let start=floorSamples(sample);
   let end=floorSamples(sample+1u);
   if(start==end){return;}
   var sum=select(shadows[idx],0.,sample==0u);
   for(var i=start;i<end;i++){
-    sum+=shadow(o,d,sequence(seed,i,0u));
+    var j=i;
+    if(inMotion()){
+      seed=(gid.x>>2u)+(gid.y>>2u)*65537u;
+      let cell=(gid.x&1u)+2u*(gid.y&1u)+4u*((gid.x>>1u)&1u)+8u*((gid.y>>1u)&1u);
+      j+=cell*4u;
+    }
+    sum+=shadow(o,d,sequence(seed,j,0u));
   }
   shadows[idx]=sum;
 }
@@ -419,12 +439,12 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
       break;
     }
     let tag=faces[hit.face].w;
-    let surface=materialOf(tag);
+    let surface=materialOf(tag,hit.body);
     lastSurface=surface;
     let g=hitNormal(hit);
     let n=select(g,-g,dot(g,d)>0.);
     let point=o+hit.t*d;
-    let m=modelSurface(surface,point,n,tag>>8u);
+    let m=modelSurface(surface,point,n,hit.body);
     if(step==0u){
       if((pi.coverage&65535u)==0u){
         pi.normal=pack(n);
@@ -436,8 +456,13 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
     if(step>0u&&straight&&m.opacity>=.999){
       pi.shade=behindGlass(pi.shade,throughput*(m.color+.016));
     }
-    let rnd=sequence(p,sample,step);
-    let toss=fract(unpackRandom(hash32(p+step*0x68bc21ebu))+f32(sample)*vec2f(.61803399,.41421356));
+    var rnd=sequence(p,sample,step);
+    var toss=fract(unpackRandom(hash32(p+step*0x68bc21ebu))+f32(sample)*vec2f(.61803399,.41421356));
+    if(inMotion()&&step<2u){
+      let local=screenPoint(gid.xy,step);
+      rnd=fract(local+vec2f(.331,.796)+0.068*(unpackRandom(hash32(p+step*0xa46398b7u))-.5));
+      toss=fract(screenPoint(gid.xy,2u+step)+vec2f(.316,.119));
+    }
     let nov=clamp(-dot(n,d),.00001,1.);
     let edge=pow5(1.-nov);
     if(m.opacity<.999){
@@ -459,12 +484,13 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
     straight=false;
     let albedo=m.color;
     light+=throughput*m.emission*albedo;
-    if(depth+1u>=u32(v.floor.x)){break;}
+
     let coat=m.coat*(.042+.85*edge);
     let tint=mix(vec3f(.038),albedo,m.metal);
     let fs=mix(tint,vec3f(1.),edge);
     let spec=mix(fs,vec3f(1.),coat);
     let diff=albedo*(1.-m.metal)*(1.-coat)*(.962*(1.-edge));
+    if(depth+1u>=u32(v.floor.x)){break;}
     let s=luma(spec);
     let ratio=select(1.,4.,m.metal>.8 && v.screen.w==0.);
     let prob=clamp(s/(s+ratio*luma(diff)+1.e-8),.025,1.);
@@ -472,6 +498,7 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
     if(!diffuse){
       let isCoat=toss.y*s<coat;
       let rough=select(m.rough,.135,isCoat);
+
       let alpha=clamp(rough*rough,.002,1.);
       let scale=select(vec2f(1.),vec2f(1.0985,.9103),dot(m.tangent,m.tangent)>.0);
       let h=glossy(-d,n,scale*alpha,rnd,m.tangent);
@@ -523,13 +550,14 @@ fn floorAt(xy:vec2f)->f32 {
   let mid=vec2i(round(uv));
   let size=(vec2i(v.screen.xy)+3)/4;
   var num=0.;var den=0.;
-  let radius=select(0,3,v.floor.y>.5);
+  let radius=select(0,select(3,5,inMotion()),v.floor.y>.5);
   for(var j=-radius;j<=radius;j++){
     for(var i=-radius;i<=radius;i++){
       let p=clamp(mid+vec2i(i,j),vec2i(0),size-1);
       let d=vec2f(p)-uv;
-      let k=exp2(-.37*dot(d,d));
-      num+=shadows[p.x+p.y*size.x]*k;
+      let sample=shadows[p.x+p.y*size.x];
+      let k=exp2(-select(.37,.09,inMotion())*dot(d,d));
+      num+=sample*k;
       den+=k;
     }
   }
@@ -557,7 +585,7 @@ fn first(idx:u32,pix:vec2i,stride:i32,level:u32)->vec4f {
   for(var j=-2;j<=2;j++){
     for(var i=-2;i<=2;i++){
       let r2=i*i+j*j;
-      if(r2==0||r2>select(8,2,level==4u)){continue;}
+      if(r2==0||r2>select(8,2,level==4u||(inMotion()&&level>=2u))){continue;}
       let delta=vec2i(i,j)*stride;
       let cell=pix+delta;
       if(!usable(cell)){continue;}
@@ -585,7 +613,7 @@ fn first(idx:u32,pix:vec2i,stride:i32,level:u32)->vec4f {
       cw*=1.-.9*coverageGap;
       let strength=select(6.,select(.48,select(.063,.018,level>=3u),level>=2u),level>0u);
       let rawY=luma(sums[other].rgb)/max(1.,k);
-      let noise=(variance+max(0.,sums[other].w/max(1.,k)-rawY*rawY))/max(1.,samples);
+      let noise=select((variance+max(0.,sums[other].w/max(1.,k)-rawY*rawY))/max(1.,samples),1.5+.3*(y+rawY)*(y+rawY),samples<1.5);
       cw*=1./(1.+dy*dy/(.0005+.12/max(1.,samples*samples)+noise*strength+.005*y*y));
       color+=cw*val.rgb;
       ws+=cw;
@@ -633,6 +661,35 @@ fn first(idx:u32,pix:vec2i,stride:i32,level:u32)->vec4f {
   var bg=vec3f(0.);
   if(k<count){bg=background(ray,uv,floorAt(p.xy));}
   return vec4f(mix(display(bg),display(val.rgb),k/count),1.);
+}
+// The single moving ray cannot cover a subpixel edge. Resolve high-contrast
+// borders along the local edge direction, leaving the stationary sum alone.
+@group(0) @binding(10) var screen:texture_2d<f32>;
+@group(0) @binding(13) var smoothSampler:sampler;
+fn readColor(uv:vec2f)->vec3f {return textureSampleLevel(screen,smoothSampler,uv,0.).rgb;}
+@fragment fn smoothEdges(@builtin(position) p:vec4f)->@location(0) vec4f {
+  let px=1./vec2f(textureDimensions(screen));
+  let uv=p.xy*px;
+  let m=readColor(uv);
+  let d=px*0.500;
+  let ul=luma(readColor(uv-d));
+  let ur=luma(readColor(uv+vec2f(d.x,-d.y)));
+  let ll=luma(readColor(uv+vec2f(-d.x,d.y)));
+  let lr=luma(readColor(uv+d));
+  let lo=min(luma(m),min(min(ul,ur),min(ll,lr)));
+  let hi=max(luma(m),max(max(ul,ur),max(ll,lr)));
+  if(hi-lo<max(.025,.08*hi)){return vec4f(m,1.);}
+  let dir=vec2f((ll+lr)-(ul+ur),(ul+ll)-(ur+lr));
+  let span=max(.01,(ll+lr+ul+ur)*.03125)+min(abs(dir.x),abs(dir.y));
+  let step=px*clamp(dir/span,vec2f(-8.),vec2f(8.));
+  let a=.5*(readColor(uv+step/6.)+readColor(uv-step/6.));
+  let b=.5*a+.25*(readColor(uv+step*.5)+readColor(uv-step*.5));
+  let val=select(b,a,luma(b)<lo||luma(b)>hi);
+  let sharp=mix(m,val,0.950);
+  let mean=.25*(ll+lr+ul+ur);
+  let thin=clamp(abs(mean-luma(m))/(hi-lo),0.,1.);
+  let soft=.25*(readColor(uv+vec2f(px.x,0.))+readColor(uv-vec2f(px.x,0.))+readColor(uv+vec2f(0.,px.y))+readColor(uv-vec2f(0.,px.y)));
+  return vec4f(mix(sharp,soft,0.750*thin*thin),1.);
 }
 `;
 

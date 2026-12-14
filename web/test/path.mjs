@@ -2,62 +2,52 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Matrix4, PerspectiveCamera, Vector3 } from "three";
-import { replaySpace, replayMatrix, MotionScale } from "../src/replay-layer.js";
+import { writePose } from "../src/studio-index.js";
+import { MotionBudget } from "../src/studio-path.js";
 import { StudioPath, StudioFrame, autoSamples, traceFrame, STUDIO_SAMPLES } from "../src/studio-path.js";
 
 const base = [0,-1,0,10, 1,0,0,-3, 0,0,1,2];
 const I = [1,0,0,0, 0,1,0,0, 0,0,1,0];
-const pages = [{body:0,count:4},{body:1,count:3},{body:2,count:30},{body:1,count:2}];
-
-test("motion resolution responds to sustained slow frames and always returns to full size",()=>{
-  const r = new MotionScale();
-  for(let i=0;i<36;i++)r.frame(i*16);
-  assert.deepEqual(r.size(1920,1080),[1920,1080]);
-  r.frame(603);
-  assert.equal(r.scale,1);
-  for(let i=0;i<22;i++)r.frame(637+i*34);
-  assert.equal(r.scale,.5);
-  assert.deepEqual(r.size(320,240),[320,240]);
-  assert.deepEqual(r.size(2560,1440),[1280,720]);
-  r.reset();
-  assert.deepEqual(r.size(2560,1440),[2560,1440]);
+test("motion adapts to sustained GPU load, ignores spikes and respects viewport limits",()=>{
+  const budget=new MotionBudget();
+  for(const cost of [13,14,200,12,14])budget.observe(cost);
+  assert.deepEqual(budget.size(1920,1080),[960,540]);
+  for(let i=0;i<20;i++)budget.observe(30);
+  assert.deepEqual(budget.size(1920,1080),[512,288]);
+  assert.deepEqual(budget.size(320,240),[320,240]);
+  for(let i=0;i<45;i++)budget.observe(4);
+  assert.deepEqual(budget.size(2560,1440),[1380,776]);
+  for(const cost of [NaN,-1,Infinity])budget.observe(cost);
+  assert.deepEqual(budget.size(700,700),[700,700]);
 });
 
-test("hierarchy placement uses the largest visible rigid body, summing all of its pages", () => {
-  assert.equal(replaySpace(pages,[I,base,null]).body, 1);
-  assert.equal(replaySpace([], [base]), null);
-  assert.equal(replaySpace(pages, [null,null,null]), null);
-  for (const transform of [[2,...I.slice(1)],[-1,...I.slice(1)],[1,.001,...I.slice(2)],[1,0,0,Infinity,...I.slice(4)]]) {
-    assert.equal(replaySpace(pages,[I,transform,null]),null);
-  }
-});
-
-test("transformed points and normals still reach the original world coordinates", () => {
-  const scaled = [2,0,0,12, 0,.5,0,1, 0,0,-1,4];
-  const normal = [.5,0,0,0, 0,2,0,0, 0,0,-1,0];
-  const poses = [scaled,base,null];
-  const space = replaySpace(pages,poses);
-  const packed = Float32Array.from([...scaled,...normal,...base,0,-1,0,0,1,0,0,0,0,0,1,0]);
-  const before = packed.slice();
-  const xform = (m,p,w) => [0,4,8].map(i=>m[i]*p[0]+m[i+1]*p[1]+m[i+2]*p[2]+m[i+3]*w);
-  for (let body=0;body<=1;body++) {
-    const local = replayMatrix(packed,body,space);
-    const world = replayMatrix(packed,body,null);
-    if (body===1) assert.deepEqual([...local],[...I,...I]);
-    for (const w of [1,0]) {
-      const start = w?0:12;
-      const p = [-2,3.5,7];
-      const target = xform(world.slice(start),p,w);
-      assert.deepEqual(xform(base,xform(local.slice(start),p,w),w),target);
+test("nonuniform and reflected transforms preserve ray distance and local coordinates",()=>{
+  const poses=new Float32Array(24);
+  for(const m of [I,base,[2,0,0,12,0,.5,0,1,0,0,-1,4],[.2,.9,0,-1,-.9,.2,.5,5,0,.6,4,-40]]){
+    assert(writePose(poses,0,m));
+    const matrix=new Matrix4().set(...m,0,0,0,1);
+    const p=new Vector3(3,12,4),d=new Vector3(.4,.6,-2);
+    const object=new Vector3();
+    for(const distance of [0,1,49.25]) {
+      const q=p.clone().addScaledVector(d,distance);
+      const [x,y,z]=q.clone().applyMatrix4(matrix).toArray().map((v,i)=>v-m[4*i+3]);
+      for(let j=0;j<3;j++)object.setComponent(j,x*poses[12+j]+y*poses[16+j]+z*poses[20+j]);
+      assert(object.distanceTo(q)<1.e-5);
     }
+    const n=new Vector3(.5,.3,.1);
+    const out=n.clone().transformDirection(matrix.clone().invert().transpose());
+    const packed=new Vector3(...[12,16,20].map(i=>n.x*poses[i]+n.y*poses[i+1]+n.z*poses[i+2])).normalize();
+    assert(packed.distanceTo(out)<1e-6);
   }
-  assert.deepEqual(before,packed);
+  for(const m of [[0,...I.slice(1)],[NaN,...I.slice(1)],[1,0,0,Infinity,...I.slice(4)]]){
+    assert(!writePose(poses,0,m));
+  }
 });
 
 test("CAD rays agree with Three.js for asymmetric viewports and scaled drawing buffers", () => {
   // Supply an existing scene to isolate camera packing from GPU allocations.
   const scene = {};
-  const path = {size(){},scene,params:new Float32Array(44)};
+  const path = {bind(){},scene,params:new Float32Array(44)};
   const cam = new PerspectiveCamera(32,16/9,.1,10000);
   cam.position.set(-100,-114,50);
   cam.up.set(0,0,1);
@@ -66,7 +56,7 @@ test("CAD rays agree with Three.js for asymmetric viewports and scaled drawing b
   const w=1280,h=720;
   for (const [x,y] of [[-131,50],[0,0],[130,-12]]) {
     cam.setViewOffset(1920,1080,x,y,1920,1080);
-    StudioPath.prototype.assembly.call(path,scene,cam.matrixWorld.elements,[10,12,0,100],
+    StudioPath.prototype.assembly.call(path,scene,null,cam.matrixWorld.elements,[10,12,0,100],
       cam.fov,w,h,cam.projectionMatrix.elements);
     const p = path.params;
     assert.deepEqual([...p.slice(32,35)],[0,0,0]);
@@ -87,8 +77,8 @@ test("progress only counts completed GPU work and a cancelled frame cannot repor
     device:{queue:{async onSubmittedWorkDone(){if(++finished===2)valid=false;}}},
   };
   await traceFrame(path,()=>valid,n=>progress.push(n));
-  assert.deepEqual(submitted,[[0,true],[1,true]]);
-  assert.deepEqual(progress,[1]);
+  assert.deepEqual(submitted,[[0,false],[1,false]]);
+  assert.deepEqual(progress,[]);
   submitted.length=progress.length=0;
   await traceFrame(path,()=>true,n=>progress.push(n));
   assert.deepEqual(submitted.map(([i])=>i),Array.from({length:STUDIO_SAMPLES},(_,i)=>i));

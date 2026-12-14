@@ -1,6 +1,7 @@
 // A small, fully local shared assembly, exercised in the built viewer.
 // node web/build.mjs && node qa/studio.mjs [--gl] [--out /tmp/studio]
 import assert from "node:assert/strict";
+import { checkStudioMotion } from "./studio-motion.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,6 +106,7 @@ try {
     return bytes;
   };
   const first=await capture("initial");
+  await checkStudioMotion(page,!values.gl);
   // Change the camera twice, including during refinement, to catch stale draws.
   await page.evaluate(()=>tule.setCamera({...tule.getCamera(),azimuth:-38}));
   await page.waitForTimeout(125);

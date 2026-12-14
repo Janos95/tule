@@ -1,5 +1,5 @@
 import { spatialOrder } from "./radix-order.js";
-import { joinTrees } from "./replay-index.js";
+
 
 // Build a compact binary bounding-volume hierarchy off the main thread.
 // The inputs are copies. The original part indices remain available to CAD
@@ -16,104 +16,30 @@ function octahedral(nx, ny, nz) {
   return (Math.round(u * 32767) & 65535) | (Math.round(v * 32767) << 16);
 }
 
-export function buildStudioScene(parts, frame) {
-  if (frame.length !== 4 || !frame.every(Number.isFinite) || !(frame[3] > 0)) throw new RangeError("Invalid Studio bounds");
-  let nv = 0,
-    nf = 0;
-  for (const p of parts) {
-    if (p.positions.length % 3 || p.normals.length !== p.positions.length || p.indices.length % 3)
-      throw new RangeError("Invalid Studio geometry");
-    nv += p.positions.length / 3;
-    nf += p.indices.length / 3;
-  }
-  if (!nf || nf > 1600000 || nv > 3000000) throw new RangeError("Scene exceeds Studio tracing budget");
-  const points = new Float32Array(nv * 4),
-    packed = new Uint32Array(points.buffer),
-    normal = new Float64Array(3),
-    faces = new Uint32Array(nf * 4);
-  // Six vec4s per instance. Wood grain uses the inverse placement to
-  // reconstruct millimetre coordinates from the normalised model frame.
-  const materials = new Float32Array(parts.length * 24);
-  const centre = new Float32Array(3 * nf);
-  const low = new Float32Array(3 * nf),
-    high = new Float32Array(3 * nf);
-  const order = new Uint32Array(nf);
-  let v = 0,
-    f = 0;
-  for (let k = 0; k < parts.length; ++k) {
-    const p = parts[k];
-    const m = p.transform,
-      r = p.rotation;
-    const start = v;
-    materials.set(p.albedo, 24 * k);
-    materials.set(p.finish, 24 * k + 4);
-    materials.set(p.grain, 24 * k + 8);
-    const inv = p.local;
-    for (let d = 0; d < 3; ++d) {
-      const at = 24 * k + 12 + 4 * d;
-      for (let j = 0; j < 3; ++j) materials[at + j] = inv[d + 4 * j] * frame[3];
-      materials[at + 3] = inv[d] * frame[0] + inv[d + 4] * frame[1] + inv[d + 8] * frame[2] + inv[d + 12];
-    }
-    for (let j = 0; j < p.positions.length; j += 3, ++v) {
-      const x = p.positions[j],
-        y = p.positions[j + 1],
-        z = p.positions[j + 2];
-      const a = p.normals[j],
-        b = p.normals[j + 1],
-        c = p.normals[j + 2];
-      for (let d = 0; d < 3; ++d) {
-        points[4 * v + d] = (m[d] * x + m[d + 4] * y + m[d + 8] * z + m[d + 12] - frame[d]) / frame[3];
-        normal[d] = a * r[d] + b * r[d + 3] + c * r[d + 6];
-        if (!Number.isFinite(points[4 * v + d]) || !Number.isFinite(normal[d])) throw new RangeError("Invalid Studio vertex");
-      }
-      packed[4 * v + 3] = octahedral(normal[0],normal[1],normal[2]);
-    }
-    for (let j = 0; j < p.indices.length; j += 3, ++f) {
-      const a = p.indices[j] + start,
-        b = p.indices[j + 1] + start,
-        c = p.indices[j + 2] + start;
-      if (a < start || b < start || c < start || a >= v || b >= v || c >= v) throw new Error("Invalid Studio triangle");
-      faces[4 * f] = a;
-      faces[4 * f + 1] = b;
-      faces[4 * f + 2] = c;
-      faces[4 * f + 3] = k;
-      for (let d = 0; d < 3; ++d) {
-        const x = points[4 * a + d],
-          y = points[4 * b + d],
-          z = points[4 * c + d];
-        low[3 * f + d] = Math.min(x, y, z);
-        high[3 * f + d] = Math.max(x, y, z);
-        centre[3 * f + d] = (x + y + z) / 3;
-      }
-      order[f] = f;
-    }
-  }
-
-  const result = hierarchy(centre, low, high, order, faces);
-  return result && { points, ...result, materials };
-}
-
 // A shared packed layout for the CAD and replay compute
 // shader. The leaf ranges are offsets in the reordered triangle array.
-function hierarchy(centre, low, high, order, faces) {
+function hierarchy(centre, low, high, order, faces, firstFace, firstNode) {
   const nf = order.length;
   const keys=nf>2_000_000?spatialOrder(centre,order):null;
   const bins = new Uint32Array(BINS);
   const lo = new Float32Array(BINS * 3),
     hi = new Float32Array(BINS * 3);
   const leftArea = new Float64Array(BINS);
-  // A node occupies two vec4s. Children are in depth-first order.
-  // The left child follows its parent, the right child has an explicit index.
+  // A node pair occupies a single 64-byte span. The first node (the
+  // root) becomes an instance record and is omitted from the GPU pairs.
+  // A link names the first of two adjacent children, or a leaf encoded
+  // as (count << 24) | firstTriangle. Both offsets are bounded by 24 bits.
   let nodes = new Float32Array(8 * Math.ceil(nf * 0.72 + 1024));
-  let next = 0,
+  let links=new Uint32Array(nodes.buffer);
+  let next = 1,
     rootArea = 0,
     work = 0;
-  function split(begin, end, depth) {
-    const index = next++;
-    if (8 * index === nodes.length) {
+  function split(begin, end, depth, index) {
+    if (8 * index >= nodes.length) {
       const a = new Float32Array(nodes.length * 2);
       a.set(nodes);
       nodes = a;
+      links=new Uint32Array(nodes.buffer);
     }
     const offset = index * 8;
     let cost=Infinity, axis=0, mid=0;
@@ -123,10 +49,9 @@ function hierarchy(centre, low, high, order, faces) {
     let pivot = begin;
     if (coarse) {
       // Adjacent points share high bits. Split on the first one that
-      // differs and keep depth-first child numbering for the tracer.
+      // differs and allocate their two boxes side by side.
       const bit=31-Math.clz32(keys[begin]^keys[end-1]);
       if(bit>=0){
-        axis=bit%3;
         const mask=1<<bit;
         let right=end-1;
         while(pivot<right){
@@ -162,9 +87,8 @@ function hierarchy(centre, low, high, order, faces) {
     nodes[offset + 6] = Z;
     if (end - begin <= LEAF || depth >= DEPTH) {
       work += area * (end - begin);
-      nodes[offset + 3] = -1 - begin;
-      nodes[offset + 7] = end - begin;
-      return index;
+      links[offset + 3]=((end-begin)<<24)|(firstFace+begin);
+      return;
     }
 
     // Smaller trees can afford the binned surface-area heuristic.
@@ -233,108 +157,167 @@ function hierarchy(centre, low, high, order, faces) {
     // without dropping triangles from the last leaf.
     const capacity = LEAF * 2 ** (DEPTH - depth - 1);
     if (pivot === begin || pivot === end || Math.max(pivot - begin, end - pivot) > capacity) pivot = (begin + end) >>> 1;
-    nodes[offset + 3] = axis;
-    split(begin, pivot, depth + 1);
-    const right = split(pivot, end, depth + 1);
-    nodes[offset + 7] = right;
-    if (coarse) {
+    const left=next,right=next+1;
+    next+=2;
+    split(begin,pivot,depth+1,left);
+    split(pivot,end,depth+1,right);
+    links[offset+3]=firstNode+left-1;
+    if(coarse) {
       for (let d=0; d<3; ++d) {
-        nodes[offset+d]=Math.min(nodes[offset+8+d],nodes[8*right+d]);
-        nodes[offset+4+d]=Math.max(nodes[offset+12+d],nodes[8*right+4+d]);
+        nodes[offset+d]=Math.min(nodes[8*left+d],nodes[8*right+d]);
+        nodes[offset+4+d]=Math.max(nodes[8*left+4+d],nodes[8*right+4+d]);
       }
       const w=nodes[offset+4]-nodes[offset], h=nodes[offset+5]-nodes[offset+1], z=nodes[offset+6]-nodes[offset+2];
       const area=w*h+h*z+z*w;
       if(!index)rootArea=area;
       work+=area;
     }
-    return index;
   }
-  split(0, nf, 0);
+  split(0, nf, 0, 0);
   // Thousands of superposed surfaces can make every ray visit the entire
-  // hierarchy. Retain the raster view in that case, instead of submitting
+  // hierarchy. Retain the ordinary viewer in that case, instead of submitting
   // a pathological shader workload or truncating the intersection search.
   if (!rootArea || work / rootArea > 800) return null;
-  const bounds = nodes.slice(0, 8 * next);
+  const root=links[3],box=nodes.slice(0,8);
+  const bounds=nodes.slice(8,8*next);
   const triangles = new Uint32Array(nf * 4);
   for (let j = 0; j < nf; ++j) {
     const i = order[j] * 4;
     for (let k = 0; k < 4; ++k) triangles[4 * j + k] = faces[i + k];
   }
-  return { triangles, bounds };
+  return { triangles,bounds,root,box };
 }
 
-// Replay packets can contain several generations of a corner. Compact just
-// the live indices of this frame and transform them on a background thread.
-// Octahedral normals share one 16-byte storage element with each world point.
-export function buildReplayScene(pages, maxBytes) {
-  let nf = 0, nv = 0;
-  for (const p of pages) {
-    const used = new Uint8Array(p.vertices.byteLength / 20);
-    if (p.indices.length % 3 || p.vertices.byteLength % 20) throw new Error("Invalid replay triangles");
-    nf += p.indices.length / 3;
-    for (let i=0; i<p.indices.length; i++) {
-      const j = p.indices[i];
-      if (j >= used.length) throw new Error("Invalid replay vertex");
-      if (!used[j]) { used[j] = 1; nv++; }
+// Build each body's geometry in its own coordinates. A transform never
+// invalidates these triangles. CAD arrays and decoded replay packets have
+// different source formats but produce identical GPU records.
+function meshTree(group, range, offsets, limit) {
+  const [from,until]=range;
+  let nf=0, nv=0, spans=0;
+  // Omit faces that never exist during this range and discard time tests
+  // for those active throughout. Bounds, time and poses are all inclusive
+  // of the first frame and exclusive of the next window.
+  for(const p of group.parts) {
+    const n=p.indices.length/3;
+    if(!Number.isInteger(n))throw new Error("Invalid Studio triangles");
+    const count=p.vertices?p.vertices.byteLength/20:p.positions.length/3;
+    if(!Number.isInteger(count)||(!p.vertices&&p.normals.length!==count*3))
+      throw new Error("Invalid Studio vertices");
+    nv+=count;
+    if (p.life) {
+      if(p.life.length!==2*n)throw new Error("Invalid face times");
+      for(let i=0;i<2*n;i+=2) {
+        if(p.life[i+1]<=from||p.life[i]>=until)continue;
+        nf++;
+        if(p.life[i]>from||p.life[i+1]<until)spans++;
+      }
+    } else if(p.first==null || (p.first<until && p.stop>from)) {
+      nf+=n;
+      if(p.first>from||p.stop<until)spans+=n;
     }
   }
-  if (!nf || nf > 10000000 || Math.max(nf, nv) * 16 > maxBytes) return null;
-  const points = new Float32Array(nv * 4), bits = new Uint32Array(points.buffer);
-  const faces = new Uint32Array(nf * 4), order = new Uint32Array(nf);
-  const centre = new Float32Array(nf * 3), low = new Float32Array(nf * 3), high = new Float32Array(nf * 3);
-  let v = 0, f = 0;
-  for (const p of pages) {
-    const m = p.matrix, rows = new Uint32Array(p.vertices.byteLength / 20);
-    const xyz = new Float32Array(p.vertices.buffer), n = new Int16Array(p.vertices.buffer);
-    for (let i=0; i<p.indices.length; i+=3, f++) {
-      for (let t=0; t<3; t++) {
-        const id = p.indices[i+t];
-        if (!rows[id]) {
-          const k = 5*id, j = 10*id+6;
-          const x = xyz[k], y = xyz[k+1], z = xyz[k+2];
-          for (let d=0; d<3; d++) {
-            const r = 4*d;
-            points[4*v+d] = m[r]*x + m[r+1]*y + m[r+2]*z + m[r+3];
-            if (!Number.isFinite(points[4*v+d])) throw new Error("Invalid placement");
-          }
-          const a = n[j], b = n[j+1], c = n[j+2];
-          const nx = m[12]*a+m[13]*b+m[14]*c, ny = m[16]*a+m[17]*b+m[18]*c, nz = m[20]*a+m[21]*b+m[22]*c;
-          bits[4*v+3] = octahedral(nx,ny,nz);
-          rows[id] = ++v;
+  if(!nf)return null;
+  const firstFace=offsets.triangles/16,firstVertex=offsets.points/16;
+  if(firstFace+nf>10_000_000||(firstFace+nf)*16>limit||nv>32_000_000)
+    throw new RangeError("Studio mesh budget exceeded");
+  const points=new Float32Array(4*Math.min(nv,nf*3));
+  const bits=new Uint32Array(points.buffer);
+  const faces=new Uint32Array(4*nf), times=new Uint32Array(spans*2);
+  const low=new Float32Array(nf*3),high=new Float32Array(nf*3);
+  const centre=new Float32Array(nf*3),order=new Uint32Array(nf);
+  let v=0,f=0,k=0;
+  for(const part of group.parts){
+    const {indices,life,vertices}=part;
+    const xyz=vertices?new Float32Array(vertices.buffer,vertices.byteOffset,vertices.byteLength/4):part.positions;
+    const ns=vertices?new Int16Array(vertices.buffer,vertices.byteOffset,vertices.byteLength/2):part.normals;
+    const count=vertices?vertices.byteLength/20:xyz.length/3;
+    const rows=new Uint32Array(count);
+    for(let i=0;i<indices.length;i+=3){
+      const first=life?life[i/3*2]:part.first??from;
+      const stop=life?life[i/3*2+1]:part.stop??until;
+      if(stop<=from||first>=until)continue;
+      for(let a=0;a<3;++a){
+        const id=indices[i+a];
+        if(id>=count)throw new Error("Invalid Studio vertex index");
+        if(!rows[id]){
+          const j=vertices?id*5:id*3;
+          const r=vertices?id*10+6:id*3;
+          const x=xyz[j],y=xyz[j+1],z=xyz[j+2];
+          const nx=ns[r],ny=ns[r+1],nz=ns[r+2];
+          if(!Number.isFinite(x+y+z)||!Number.isFinite(nx+ny+nz))
+            throw new Error("Invalid Studio vertex");
+          points[4*v]=x; points[4*v+1]=y; points[4*v+2]=z;
+          bits[4*v+3]=octahedral(nx,ny,nz);
+          rows[id]=++v;
         }
-        faces[4*f+t] = rows[id]-1;
+        faces[4*f+a]=rows[id]-1+firstVertex;
       }
-      // Replay materials need eight bits. Keep the source body's number
-      // beside it for object-space surface finishes at any placement.
-      faces[4*f+3] = n[10*p.indices[i]+9] | (p.body << 8);
-      order[f] = f;
-      for (let j=0; j<3; j++) {
-        const x = points[faces[4*f]*4+j], y = points[faces[4*f+1]*4+j], z = points[faces[4*f+2]*4+j];
-        low[3*f+j] = Math.min(x,y,z);
-        high[3*f+j] = Math.max(x,y,z);
-        centre[3*f+j] = (x+y+z)/3;
+      // Low eight bits select the finish. Zero in the upper bits means
+      // permanently visible. Other values index an exact lifetime pair.
+      let tag=vertices?ns[indices[i]*10+9]:0;
+      if(first>from||stop<until){
+        times[2*k]=first; times[2*k+1]=stop;
+        tag|=(offsets.times/8+(++k))<<8;
       }
+      faces[4*f+3]=tag;
+      order[f]=f;
+      const ia=4*(faces[4*f]-firstVertex),ib=4*(faces[4*f+1]-firstVertex),ic=4*(faces[4*f+2]-firstVertex);
+      for(let j=0;j<3;j++){
+        const x=points[ia+j],y=points[ib+j],z=points[ic+j];
+        low[3*f+j]=Math.min(x,y,z);
+        high[3*f+j]=Math.max(x,y,z);
+        centre[3*f+j]=(x+y+z)/3;
+      }
+      ++f;
     }
   }
-  const bvh = hierarchy(centre, low, high, order, faces);
-  if (!bvh || bvh.bounds.byteLength > maxBytes || bvh.triangles.byteLength > maxBytes) return null;
-  return { points, ...bvh };
+  if(f!==nf||k!==spans)throw new Error("Inconsistent Studio geometry");
+  const tree=hierarchy(centre,low,high,order,faces,firstFace,offsets.bounds/32);
+  if(!tree)throw new RangeError("Overlapping Studio geometry");
+  return {points:v*4===points.length?points:points.slice(0,4*v),times,...tree};
 }
 
-if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope)
-  self.onmessage = ({ data }) => {
-    if (data.fixed || data.layout) {
-      const base = data.fixed ? buildReplayScene(data.fixed, data.limit) : null;
-      const tail = data.replay.length ? buildReplayScene(data.replay, data.limit) : null;
-      if ((data.fixed && !base) || (data.replay.length && !tail)) {
-        self.postMessage(null);
-        return;
-      }
-      const joined = joinTrees(base, tail, data.layout);
-      const arrays = [...Object.values(base ?? {}), ...Object.values(joined.tail)];
-      self.postMessage(joined, arrays.map(a => a.buffer));
-      return;
+export function buildBank(plan, layout, limit) {
+  const offsets={...layout};
+  const roots=[];
+  const chunks=[];
+  for(const group of plan.groups){
+    const value=meshTree(group,plan.range,offsets,limit);
+    if(!value)continue;
+    const {root,box,...arrays}=value;
+    for(const body of group.instances??[group.body])roots.push({body,root,box});
+    chunks.push({arrays,offsets:{...offsets}});
+    for(const [name,view] of Object.entries(arrays)) {
+      offsets[name]+=view.byteLength;
+      if(offsets[name]>limit)throw new RangeError("Studio storage limit");
     }
-    const out = data.replay ? buildReplayScene(data.replay, data.limit) : buildStudioScene(data.parts, data.frame);
-    self.postMessage(out, out ? Object.values(out).map((v) => v.buffer) : []);
+  }
+  return {offsets,roots,chunks};
+}
+
+export function buildIndex({base,tail,layout,limit}){
+  const primary=base?buildBank(base,layout,limit):null;
+  const changes=tail?buildBank(tail,primary?.offsets??layout,limit):null;
+  return {primary,changes};
+}
+
+if(typeof WorkerGlobalScope!=="undefined"&&self instanceof WorkerGlobalScope) {
+  const packets=[];
+  self.onmessage=({data})=>{
+    try{
+      if(data.packet){packets.push(data.packet);return;}
+      // During playback large banks arrive a packet at a time.
+      if(packets.length)for(const plan of [data.base,data.tail]){
+        for(const g of plan?.groups??[])g.parts=g.parts.map(i=>packets[i]);
+      }
+      const value=buildIndex(data);
+      const buffers=[];
+      for(const bank of Object.values(value)){
+        if(bank)for(const {arrays} of bank.chunks)for(const a of Object.values(arrays))buffers.push(a.buffer);
+      }
+      self.postMessage({value},buffers);
+    } catch(error){
+      self.postMessage({error:error.message});
+    }
   };
+}

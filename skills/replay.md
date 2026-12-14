@@ -53,7 +53,7 @@ For precomputed intervals and project archives, see `tule docs packets`.
 
 In the browser, enter a frame number or choose a chapter. The arrow keys step by one frame. Hold Shift to step by a second. Space toggles playback. Press F to restore the original framing. The link button copies the output, frame, camera and lighting mode. The camera button saves a PNG. See `tule docs studio` for browser controls and scripted captures.
 
-Run `tule screenshot --output bore --frame 15 -o /tmp/feed.png` to check a pose from the machine. The CLI draws a technical view of the visible meshes. The Studio preview and WebGPU path tracer run in the browser. Pause to refine the image. Use `tule.replay().settled` and `tule.replay().traced` to see whether the current frame finished with path tracing. The viewer and screenshots count from 1. Use `--frame -1` for the last frame.
+Run `tule screenshot --output bore --frame 15 -o /tmp/feed.png` to check a pose from the machine. The CLI draws a technical view of the visible meshes. In the browser, Studio traces the current geometry both during playback and when paused. Pause to accumulate more samples at full resolution. Use `tule.replay().settled` and `tule.replay().traced` to see whether the current frame finished with path tracing. The viewer and screenshots count from 1. Use `--frame -1` for the last frame.
 
 ```python
 from tule import replay

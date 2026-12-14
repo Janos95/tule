@@ -10,7 +10,7 @@ export const STUDIO_DELAY=105;
 // Keep the queue shallow for interaction, independently of how frequently
 // we repaint. The accumulated samples are identical at every presentation.
 export function showSample(end,goal,sinceDisplay){
-  return end<=2 || end===goal || sinceDisplay>=90;
+  return end===goal || (end>=4 && sinceDisplay>=90);
 }
 
 // Estimate a time budget after four and eight samples. Finish each
@@ -79,21 +79,47 @@ export async function studioDevice() {
   return adapter.requestDevice({requiredLimits:{maxStorageBufferBindingSize:size}});
 }
 
-export function sceneBuffers(device, data) {
-  const scene={};
-  try {
-    for (const [k,a] of Object.entries(data)) {
-      if (a.byteLength>device.limits.maxStorageBufferBindingSize) throw new Error("Studio storage limit");
-      const b=scene[k]=device.createBuffer({size:a.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
-      device.queue.writeBuffer(b,0,a);
-    }
-    return scene;
-  } catch(e) {
-    for(const b of Object.values(scene)) b.destroy();
-    throw e;
-  }
+export async function createPath(device,canvas,assembly=false){
+  const ctx=canvas.getContext("webgpu");
+  ctx.configure({device,format:navigator.gpu.getPreferredCanvasFormat(),alphaMode:"opaque",
+    usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC|GPUTextureUsage.COPY_DST});
+  const path=new StudioPath(device,ctx);
+  try{return await path.init(assembly);}
+  catch(e){path.dispose();throw e;}
 }
 
+export function uploadMaterials(device,values) {
+  const buffer=device.createBuffer({size:values.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+  device.queue.writeBuffer(buffer,0,values);
+  return buffer;
+}
+
+// Adapt only the number of pixels traced during motion. Queue fences
+// measure actual GPU completion, excluding missed input events and vsync.
+export class MotionBudget {
+  constructor() {
+    this.pixels=960*540;
+    this.recent=[];
+  }
+
+  size(w,h) {
+    const scale=Math.min(1,Math.sqrt(this.pixels/(w*h)));
+    return [Math.max(1,Math.round(scale*w)),Math.max(1,Math.round(scale*h))];
+  }
+
+  observe(ms) {
+    if(!Number.isFinite(ms)||ms<=0)return;
+    const a=this.recent;
+    a.push(ms);
+    if(a.length<5)return;
+    const typical=a.slice().sort((a,b)=>a-b)[2];
+    if(typical>17 || typical<10) {
+      const factor=Math.max(.5,Math.min(1.5,13/typical));
+      this.pixels=Math.max(512*288,Math.min(1380*776,this.pixels*factor));
+      a.length=0;
+    }else a.shift();
+  }
+}
 export async function shader(device,code,label) {
   const m=device.createShaderModule({code,label});
   const errors=(await m.getCompilationInfo()).messages.filter(q=>q.type==="error");
@@ -118,6 +144,8 @@ export class StudioPath {
     this.uniform=device.createBuffer({size:this.params.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.denoise=true;
     this.bounces=5;
+    this.motion=new MotionBudget();
+    this.inFlight=0;
   }
 
   async init(assembly=false) {
@@ -125,7 +153,7 @@ export class StudioPath {
     const {trace,resolve}=pathShaders(assembly);
     const [r,f]=await Promise.all([shader(d,trace,"Studio paths"),shader(d,resolve,"Studio denoiser")]);
     const format=navigator.gpu.getPreferredCanvasFormat();
-    [this.trace,this.floor,this.filter,this.spread,this.finish,this.expand,this.display]=await Promise.all([
+    [this.trace,this.floor,this.filter,this.spread,this.finish,this.expand,this.display,this.smooth]=await Promise.all([
       d.createComputePipelineAsync({layout:"auto",compute:{module:r,entryPoint:"integrate"}}),
       d.createComputePipelineAsync({layout:"auto",compute:{module:r,entryPoint:"floorLight"}}),
       d.createComputePipelineAsync({layout:"auto",compute:{module:f,entryPoint:"clean"}}),
@@ -134,7 +162,9 @@ export class StudioPath {
       d.createComputePipelineAsync({layout:"auto",compute:{module:f,entryPoint:"expand"}}),
       d.createRenderPipelineAsync({layout:"auto",vertex:{module:f,entryPoint:"triangle"},
         fragment:{module:f,entryPoint:"show",targets:[{format}]}}),
+      d.createRenderPipelineAsync({layout:"auto",vertex:{module:f,entryPoint:"triangle"},fragment:{module:f,entryPoint:"smoothEdges",targets:[{format}]}}),
     ]);
+    this.linear=d.createSampler({minFilter:"linear",magFilter:"linear"});
     return this;
   }
 
@@ -146,12 +176,17 @@ export class StudioPath {
     this.light?.destroy();
     this.empty?.destroy();
     this.scene=null;
+    this.capacity=null;
     this.width=0;
   }
 
   size(width,height) {
-    if(width===this.width&&height===this.height)return;
+    if(this.capacity&&width<=this.capacity[0]&&height<=this.capacity[1]) {
+      this.width=width;this.height=height;
+      return;
+    }
     this.reset();
+    this.capacity=[width,height];
     const d=this.device;
     this.width=width;
     this.height=height;
@@ -171,36 +206,40 @@ export class StudioPath {
     this.displaySet=group(d,this.display,{...this.shared,7:this.empty.createView(),8:{buffer:this.shadows}});
   }
 
-  replay(renderer,view) {
-    const {values:u,width,height,scene,materials,atlas,sampler}=renderer;
+  bind(index,materials,width,height,lights) {
     this.size(width,height);
-    if(this.scene!==scene){
-      this.scene=scene;
-      const {points,triangles:faces,bounds:boxes}=scene;
-      this.floorSet=group(this.device,this.floor,{0:{buffer:this.uniform},6:{buffer:points},7:{buffer:faces},8:{buffer:boxes},9:{buffer:this.shadows}});
-      this.set=group(this.device,this.trace,{...this.shared,1:{buffer:materials},11:{buffer:renderer.poses},2:atlas.createView(),3:sampler,
-        6:{buffer:points},7:{buffer:faces},8:{buffer:boxes}});
+    if(this.scene!==index.scene||this.materials!==materials) {
+      this.scene=index.scene;
+      this.materials=materials;
+      const {points,triangles,bounds,times}=index.scene;
+      const geo={6:{buffer:points},7:{buffer:triangles},8:{buffer:bounds},11:{buffer:index.poses},12:{buffer:times}};
+      this.floorSet=group(this.device,this.floor,{0:{buffer:this.uniform},...geo,9:{buffer:this.shadows}});
+      this.set=group(this.device,this.trace,{...this.shared,...geo,1:{buffer:materials},...lights});
     }
-    const v=this.params;
-    v.set(u.subarray(0,20));
-    const distance=.5*u[15];
-    for(let i=0;i<3;i++)v[i]=view.target[i]+view.eye[i]*distance;
-    v[19]=0;
-    v[22]=u[22];
-    v[23]=u[19];
-    v[27]=u[31];
-    v.set(u.subarray(32,48),28);
   }
 
-  assembly(scene,matrix,frame,fov,width,height,projection) {
-    this.size(width,height);
-    if(this.scene!==scene){
-      this.scene=scene;
-      const {points,triangles:faces,bounds:boxes}=scene;
-      this.floorSet=group(this.device,this.floor,{0:{buffer:this.uniform},6:{buffer:points},7:{buffer:faces},8:{buffer:boxes},9:{buffer:this.shadows}});
-      this.set=group(this.device,this.trace,{...this.shared,1:{buffer:scene.materials},
-        6:{buffer:points},7:{buffer:faces},8:{buffer:boxes}});
+  replay(index,materials,lights,meta,view,frame,width,height) {
+    this.bind(index,materials,width,height,lights);
+    const p=this.params,b=meta.bounds;
+    const s=Math.max(.0001,b[3]-b[0],b[4]-b[1],b[5]-b[2]);
+    p.fill(0);
+    for(let i=0;i<3;++i){
+      p[i]=view.target[i]+6*s*view.eye[i];
+      p[28+i]=(b[i]+b[i+3])/2;
     }
+    p[3]=s/350;
+    p.set(view.right,4);p.set(view.up,8);p.set(view.eye,12);
+    p[15]=12*s;
+    p[16]=width;p[17]=height;p[18]=view.width/width;
+    p[22]=meta.ground??b[2];p[23]=+(meta.ground!=null);
+    p[27]=+(meta.lighting==="soft");
+    p[31]=1/s;
+    p[40]=frame;
+    p[41]=index.count;
+  }
+
+  assembly(index,materials,matrix,frame,fov,width,height,projection) {
+    this.bind(index,materials,width,height);
     const p=this.params;
     p.fill(0);
     for(let i=0;i<3;++i)p[i]=(matrix[12+i]-frame[i])/frame[3];
@@ -208,27 +247,62 @@ export class StudioPath {
     p.set(matrix.slice(0,12),4);
     p[15]=Math.max(4,Math.hypot(p[0],p[1],p[2])+3);
     p[16]=width;p[17]=height;p[18]=2*Math.tan(Math.PI*fov/360)/height;p[19]=1;
-    // A docked sidebar can shift the projection away from canvas centre.
-    if (projection) {
+    if(projection) {
       p[18]=2/(height*projection[5]);
       p[35]=width*.5*projection[8];
       p[39]=-height*.5*projection[9];
     }
     p[23]=1;
     p[31]=frame[3];
+    p[41]=index.count;
   }
 
-  draw(index,show=true,trace=true) {
+  moving() {
+    const t=performance.now();
+    this.draw(0,true,true,true);
+    this.inFlight++;
+    this.device.queue.onSubmittedWorkDone().then(()=>{
+      this.inFlight--;
+      this.motion.observe(performance.now()-t);
+    },()=>{ this.inFlight--; });
+  }
+
+  // Retain the last complete presentation independently of the next sample.
+  // Captures during playback see the same image as the user, including
+  // between two submissions or while preparing full-size accumulation.
+  destination() {
+    const canvas=this.ctx.canvas,w=this.width,h=this.height;
+    if(canvas.width!==w)canvas.width=w;
+    if(canvas.height!==h)canvas.height=h;
+    if(!this.image||this.image.width!==w||this.image.height!==h){
+      this.image?.destroy();
+      this.screen?.destroy();this.screen=null;
+      this.image=this.device.createTexture({size:[w,h],format:navigator.gpu.getPreferredCanvasFormat(),
+        usage:GPUTextureUsage.COPY_SRC|GPUTextureUsage.COPY_DST});
+    }
+    return this.ctx.getCurrentTexture();
+  }
+
+  present() {
+    if(!this.image)return;
+    const out=this.ctx.getCurrentTexture();
+    const enc=this.device.createCommandEncoder();
+    enc.copyTextureToTexture({texture:this.image},{texture:out},[this.image.width,this.image.height]);
+    this.device.queue.submit([enc.finish()]);
+  }
+
+  draw(index,show=true,trace=true,moving=false) {
     // A capture can land between submission and the progress callback.
     // Redisplay the most recent sum, including samples already in the queue.
     if (trace) this.submitted=index;
     else index=this.submitted;
     const p=this.params;
-    p[20]=this.bounces;p[21]=+this.denoise;
+    p[20]=this.bounces;p[21]=+this.denoise;p[42]=+moving;
     p[24]=index;
     const j=2*(index%8),k=2*(Math.floor(index/8)%4),block=Math.floor(index/32);
     p[25]=(SUBPIXELS[j]/16+OFFSETS[k]/32+block*.754877666+.5)%1-.5;
     p[26]=(SUBPIXELS[j+1]/16+OFFSETS[k+1]/32+block*.569840296+.5)%1-.5;
+    if(moving)p[25]=p[26]=0;
     const d=this.device;
     d.queue.writeBuffer(this.uniform,0,p);
     const enc=d.createCommandEncoder();
@@ -242,17 +316,34 @@ export class StudioPath {
     if(trace){dispatch(this.trace,this.set);dispatch(this.floor,this.floorSet,32);}
     if(show){
       if(this.denoise){dispatch(this.filter,this.filterSet);dispatch(this.spread,this.spreadSet);dispatch(this.finish,this.finishSet);dispatch(this.expand,this.expandSet);}
-      const view=this.ctx.getCurrentTexture().createView();
-      const pass=enc.beginRenderPass({colorAttachments:[{view,loadOp:"clear",storeOp:"store"}]});
-      pass.setPipeline(this.display);
-      pass.setBindGroup(0,this.displaySet);
-      pass.draw(3);pass.end();
+      const dst=this.destination();
+      const paint=(pipeline,set,view)=>{
+        const pass=enc.beginRenderPass({colorAttachments:[{view,loadOp:"clear",storeOp:"store"}]});
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0,set);
+        pass.draw(3);
+        pass.end();
+      };
+      if(moving&&this.denoise){
+        if(!this.screen){
+          this.screen=d.createTexture({size:[this.width,this.height],format:navigator.gpu.getPreferredCanvasFormat(),
+            usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
+          this.screenView=this.screen.createView();
+          this.smoothSet=group(d,this.smooth,{10:this.screenView,13:this.linear});
+        }
+        paint(this.display,this.displaySet,this.screenView);
+        paint(this.smooth,this.smoothSet,dst.createView());
+      }else paint(this.display,this.displaySet,dst.createView());
+      enc.copyTextureToTexture({texture:dst},{texture:this.image},[this.width,this.height]);
     }
     d.queue.submit([enc.finish()]);
   }
 
   dispose() {
     this.reset();
+    this.image?.destroy();
+    this.screen?.destroy();
     this.uniform.destroy();
+    this.ctx.unconfigure();
   }
 }

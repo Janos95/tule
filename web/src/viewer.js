@@ -246,7 +246,7 @@ export class Viewer {
     this.drawingStudio = !!this.inStudio();
     if (this.drawingStudio) this.presentation.render();
     else {
-      if (wasStudio) this.presentation?.tracer.release();
+      if (wasStudio) this.presentation?.release();
       this.renderer.render(this.scene, this.camera);
     }
   }
@@ -266,7 +266,7 @@ export class Viewer {
     while (studio && studio === this.presentation && this.inStudio()) {
       if (this.playing || performance.now() >= until) return this.capture();
       if (this.studioState().settled) {
-        if (studio.samples > 0 && !(await studio.tracer.finish())) return null;
+        if (studio.samples > 0 && !(await studio.finish())) return null;
         return this.capture();
       }
       await new Promise(requestAnimationFrame);
@@ -1206,7 +1206,7 @@ export class Viewer {
     g.fillStyle = background;
     g.fillRect(0, 0, out.width, out.height);
     const traced = this.drawingStudio && this.presentation?.samples;
-    g.drawImage(traced ? this.presentation.tracer.canvas : src, 0, 0, out.width, out.height);
+    g.drawImage(traced ? this.presentation.canvas : src, 0, 0, out.width, out.height);
     return out;
   }
 

@@ -1,6 +1,7 @@
 // Exercise a complete local recording with the built viewer and a real GPU.
 // All requests are fulfilled inside Playwright. No account, server or upload.
 import assert from "node:assert/strict";
+import { checkStudioMotion } from "./studio-motion.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,6 +58,7 @@ try {
     return r?.frame;
   }, null, { timeout: 90000 });
   await ready();
+  if (values.gpu || values.gl) await checkStudioMotion(page,!!values.gpu);
   for (const frame of samples) {
     const start = performance.now();
     await page.evaluate(f => tule.replay({ frame: f }), frame);

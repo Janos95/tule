@@ -13,21 +13,23 @@ Pass `studio=True` to `outputs.part`, `outputs.assembly` or `outputs.sequence` t
 
 A part's `material` dict can include a clear `coat` from 0 to 1, `emission` from 0 to 5 for self-lit surfaces, or a wood `grain` direction in the file's local coordinates. Use a single tinted sheet with a colour such as `"#32665e38"` for thin glass. Each surface contributes a reflection. Studio changes presentation only. The model, exported geometry, dimensions and face IDs stay the same.
 
-In a browser script, call `await tule.ready()`, then `tule.studio(true)` and `await tule.captureStudio()` to get the view as a PNG data URL. The image includes the current camera, visible parts and shadows. A motion study uses its interactive rendering while playing. Pause it for a still with reflections.
+In a browser script, call `await tule.ready()`, then `tule.studio(true)` and `await tule.captureStudio()` to get the view as a PNG data URL. The image includes the current camera, visible parts and shadows. Pause the motion study before requesting a full-quality still.
 
-Parts, assemblies and sequences default to CAD unless the output or link asks for Studio. Three.js draws the interactive preview in WebGL 2. After the view has been still for about a tenth of a second, a worker builds a search tree for the visible parts. Moving the camera reuses that tree. Changing parts or placements discards it. On a GPU without accelerated WebGPU, or for a scene beyond the tracing limits, the preview stays available.
+Parts, assemblies and sequences default to the ordinary CAD view unless the output or link asks for Studio. This view remains available while new meshes load. It also handles devices without accelerated WebGPU and scenes that exceed the GPU memory or geometry limits.
 
-## How Studio refines a still
+## Moving and inspecting a model
 
-CAD and replay share a WebGPU path tracer. It sends camera rays through the actual triangles. CAD uses a perspective camera and replay uses a parallel camera. Reflected and transmitted rays can reach geometry outside the screen. Studio estimates glossy and diffuse light over multiple bounces and traces a soft ground shadow. Thin glass uses straight-through transmission and angle-dependent reflections. Use the model dimensions or the section tool for engineering decisions.
+CAD and replay share one WebGPU path tracer. It sends perspective rays through CAD assemblies and parallel rays through replays. Reflections and transmission can show parts outside the screen. Each path can sample glossy and diffuse surfaces, thin glass and a softly shadowed ground plane. The Studio image is for presentation. Use the model dimensions and section tool for engineering decisions.
 
-While the view refines, an edge-aware filter uses surface normals, depth, material, visibility through glass and per-pixel variance to reduce noise. Each new sample contributes to the original radiance sum. The filter only changes the displayed image. Moving the camera or resuming playback cancels pending refinement. Use `tule.studio().settled` to check a CAD view and `tule.studio().traced` to distinguish a traced still from a preview. A small model can still take time on the first view while shaders compile and the mesh uploads.
+During playback, orbiting and scrubbing, Studio traces one sample per pixel and adjusts the number of pixels based on recent GPU completion times. The first view can take longer while the shaders compile and the geometry uploads. A worker builds a search tree for each mesh in its own coordinates. Placed copies share a tree. Moving a part updates its transform and world bounds. Moving just the camera reuses all the trees.
+
+After about a tenth of a second without motion, Studio returns to the full supported resolution. It accumulates 4 to 32 samples per pixel, aiming to settle in about a second. An edge-aware filter uses normals, depth, materials, visibility through glass and per-pixel variance to reduce noise. Filtering leaves the original lighting sum intact. Exporting a still continues that sum to 32 samples. New input cancels outstanding refinement.
+
+Use `tule.studio().traced` to check whether a CAD view uses ray tracing. The value can be true during motion. Check `tule.studio().settled` separately before reading the still sample count.
 
 ## Replays
 
-`outputs.replay` starts in Studio. It loads mesh changes and body placements around the playhead. WebGPU rasterizes the visible surfaces and estimates reflections and shadows during playback. When you pause, Studio builds the search tree from the active triangles and transforms for the displayed frame. A rigid turntable can reuse its tree across frames. The resolution and amount of refinement depend on device limits. Large scenes can use multisampling alone. Browsers without accelerated WebGPU use the WebGL 2 preview.
-
-When orbiting a complex replay, Studio can temporarily draw fewer pixels to keep up with your input. Pausing restores the full view before tracing begins. Large replays can keep the unchanged portion of a rigid body on the GPU across nearby seeks. Studio checks each retained packet and its active faces before rebuilding the changing portions and moving bodies. A change to a retained packet forces a fresh build.
+`outputs.replay` starts in Studio. It streams mesh changes and body placements around the playhead. The worker indexes geometry shared by nearby windows separately from shorter edits, so advancing a frame can reuse the triangles on the GPU. A ray can hit a face from its first frame up to, but excluding, its removal frame. Seeking backwards uses the same rule. Geometry and placements switch together once the requested window is ready.
 
 Choose the camera button to save a PNG without the controls. During playback it saves the displayed frame. Pause first to wait for the best available image. The browser API uses the same frame numbers as the viewer.
 
@@ -40,4 +42,4 @@ const { frame, kind, samples, traced, settled } = tule.replay()
 const link = tule.viewLink()
 ```
 
-`settled` means the paused view has finished refining. Check `traced` for ray tracing. A new seek, resumed playback or closing the replay cancels a pending still and can return `null`. Omit `refine` for the current preview. `tule screenshot` uses a separate technical renderer. For recording examples, materials and camera settings see `tule docs replay`.
+`settled` means the paused view has finished refining. Check `traced` for ray tracing. A new seek, resumed playback or closing the replay cancels a pending still and can return `null`. Omit `refine` to save the displayed image immediately. `tule screenshot` uses a separate technical renderer. For recording examples, materials and camera settings see `tule docs replay`.

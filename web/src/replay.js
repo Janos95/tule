@@ -117,7 +117,7 @@ export class Replay {
     const m=this.m=await indexOfReplay(await this.options.index());
     if(this.closed)return;
     const {ui,options}=this;
-    this.stream=new PacketStream(m,options.read,p=>this.renderer?.release(p));
+    this.stream=new PacketStream(m,options.read,p=>this.renderer?.release?.(p));
     this.poses=[];
     this.orbit=new Orbit(ui.view,m);
     this.orbit.set(options.camera || this.orbit.home);
@@ -143,36 +143,59 @@ export class Replay {
     this.wanted=cap(options.frame,0,m.frames-1);
     this.update(this.wanted);
     this.bind();
+    this.opening=this.open();
     const start=this.request(Math.floor(this.wanted/m.window));
     this.resizeObserver=new ResizeObserver(()=>this.invalidate());
     this.resizeObserver.observe(ui.view);
-    try{
-      this.renderer=await StudioGPU.create(this.canvas,m,reason=>this.fallback(reason));
-    }catch(e){
-      if(!this.closed)await this.fallback(e);
-    }
-    if(this.closed){this.renderer?.dispose();return;}
-    this.setStudio(this.studio);
+    await this.opening;
     await start;
     if(!this.closed)this.invalidate();
   }
 
-  async fallback(reason) {
-    if(this.closed||this.switching)return;
-    console.info("Using the WebGL Studio preview",reason?.message||reason);
+  // The regular viewer also handles unsupported devices. Never change
+  // renderers just because a cursor, camera or body starts moving.
+  async open() {
+    const ticket=this.openTicket={};
+    const current=()=>!this.closed&&ticket===this.openTicket;
     this.switching=true;
+    this.renderer?.dispose();
+    this.renderer=null;
+    this.active=null;
+    this.next=null;
+    this.presented=false;
+    this.ui.studio.setAttribute("aria-pressed",String(this.studio));
+    let r, canvas=document.createElement("canvas");
     try{
-      this.renderer?.dispose();
-      this.renderer=null;
-      const {ReplayGL}=await import("./replay-gl.js");
-      if(this.closed)return;
-      this.canvas=document.createElement("canvas");
-      this.ui.view.replaceChildren(this.canvas);
-      this.renderer=await ReplayGL.create(this.canvas,this.m);
-      if(this.closed){this.renderer.dispose();return;}
-      this.setStudio(this.studio);
-    }catch(e){this.error(e);}
-    finally{this.switching=false;}
+      if(this.studio&&!this.noGPU){
+        try{
+          r=await StudioGPU.create(canvas,this.m,e=>{if(current())this.fallback(e);});
+        }catch(e){
+          if(!current())return;
+          this.noGPU=true;
+          console.info("Using the regular viewer",e.message);
+          canvas=document.createElement("canvas");
+        }
+      }
+      if(!r){
+        const {ReplayGL}=await import("./replay-gl.js");
+        if(!current())return;
+        r=new ReplayGL(canvas,this.m);
+      }
+      if(!current()){r.dispose();return;}
+      this.canvas=canvas;
+      this.ui.view.replaceChildren(canvas);
+      this.renderer=r;
+      this.ui.studio.title=this.studio&&this.noGPU?"Studio unavailable · Regular view":"Studio lighting · "+r.kind;
+    }finally{
+      if(current()){this.switching=false;this.invalidate();}
+    }
+  }
+
+  fallback(reason) {
+    if(this.closed||this.noGPU)return;
+    console.info("Using the regular viewer",reason?.message||reason);
+    this.noGPU=true;
+    this.opening=this.open().catch(e=>this.error(e));
   }
 
   notice(text) {
@@ -203,15 +226,9 @@ export class Replay {
     this.invalidate();
   }
   setStudio(on) {
+    if(this.studio===!!on)return;
     this.studio=!!on;
-    if(this.renderer)this.renderer.studio=this.studio;
-    if(!on) {
-      this.renderer?.dropScene?.();
-      this.renderer?.path?.reset();
-    }
-    this.ui.studio.setAttribute("aria-pressed",String(this.studio));
-    this.ui.studio.title="Studio lighting · "+(this.renderer?.kind||"Preview");
-    this.invalidate();
+    this.opening=this.open().catch(e=>this.error(e));
   }
   invalidate() {
     this.dirty=true;
@@ -229,9 +246,20 @@ export class Replay {
       if(!this.closed&&ticket===this.next&&Math.floor(this.wanted/this.m.window)===w&&this.waiting){
         this.notice("Loading geometry · "+Math.floor(100*n/Math.max(total,1))+"%");
       }
-    }).then(block=>{
+    }).then(async block=>{
+      await this.opening;
+      if(this.closed||ticket!==this.next||!this.renderer)return;
+      if(this.renderer.prepare){
+        if(this.waiting)this.notice("Indexing geometry…");
+        try{
+          ticket.index=await this.renderer.prepare(block,this.playing&&!this.waiting);
+        }catch(e){
+          if(!this.closed&&ticket===this.next&&e.name!=="AbortError")this.fallback(e);
+          return;
+        }
+      }
       if(!this.closed&&ticket===this.next){ticket.block=block;this.kick();}
-    },e=>{
+    }).catch(e=>{
       if(this.closed||ticket!==this.next)return;
       ticket.failed=e;
       if(this.waiting)this.error(e);
@@ -247,7 +275,7 @@ export class Replay {
     this.invalidate();
     return new Promise((resolve,reject)=>{
       const wait=()=>{
-        if(this.closed||this.frame===this.wanted)return resolve(this.frame+1);
+        if(this.closed||(this.presented&&!this.dirty&&this.frame===this.wanted))return resolve(this.frame+1);
         if(this.failure)return reject(new Error(this.failure));
         requestAnimationFrame(wait);
       };
@@ -265,7 +293,6 @@ export class Replay {
     if(value){
       this.renderer?.cancelRefinement?.();
       this.dirty=true;
-      if(!this.renderer?.rigid)this.renderer?.dropScene?.(this.studio);
     }
     else if(this.frame>=0)this.options.change(this.frame,this.studio);
     this.kick();
@@ -285,14 +312,14 @@ export class Replay {
     if(ui.label.textContent!==text)ui.label.textContent=text;
   }
 
-  resize(orbitTime) {
+  resize() {
     const {ui,renderer:r,orbit}=this;
     const w=Math.max(1,ui.view.clientWidth),h=Math.max(1,ui.view.clientHeight);
     const dpr=cap(devicePixelRatio,1,2);
     const max=r.kind==="WebGPU"?3200000:2100000;
     const k=Math.min(dpr,4096/Math.max(w,h),Math.sqrt(max/(w*h)));
     orbit.resize(w/h);
-    r.resize(Math.max(1,Math.round(k*w)),Math.max(1,Math.round(k*h)),orbitTime);
+    r.resize(Math.max(1,Math.round(k*w)),Math.max(1,Math.round(k*h)));
   }
 
   draw(now) {
@@ -317,6 +344,9 @@ export class Replay {
         this.request(w);
         return;
       }
+      if(r.activate){
+        try{r.activate(this.next.index);}catch(e){this.fallback(e);return;}
+      }
       this.active=this.next.block;
       this.next=null;
       this.stream.use(w);
@@ -329,11 +359,11 @@ export class Replay {
     const t=this.wanted;
     if(this.dirty||t!==this.frame){
       r.cancelRefinement?.();
-      if(this.dirty)this.resize(!this.playing && t===this.frame ? now : null);
+      if(this.dirty)this.resize();
       const {pages,motion}=this.active;
       for(const page of pages)page.seek(t);
       placements(m,motion,t,this.poses);
-      r.render(this.orbit.view(),pages,this.poses,t,null,this.playing);
+      r.render(this.orbit.view(),pages,this.poses,t);
       this.draws++;
       this.frame=t;
       this.dirty=false;
@@ -344,7 +374,7 @@ export class Replay {
       if(t===m.frames-1&&this.playing)this.play(false);
     }
     if(this.playing)this.kick();
-    else if(this.studio)r.refine?.(this.orbit.view(),this.active.pages,this.poses,t);
+    else if(this.studio)r.refine?.(this.orbit.view());
   }
 
   bind(){

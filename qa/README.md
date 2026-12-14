@@ -54,13 +54,14 @@ built CAD viewer with the included painted, timber, mirror and glass parts.
 
 ```sh
 node qa/studio.mjs --out scratch/assembly
-node qa/studio.mjs --gl --out scratch/preview
+node qa/studio.mjs --gl --out scratch/regular
 ```
 
 The first command requires accelerated WebGPU. The second disables WebGPU
 for that page and verifies the interactive fallback. Both run without a
 project account. The checks move the camera, take a section, resize the view,
-toggle Studio and read back PNGs.
+toggle Studio and read back PNGs. They check that a moving camera uses the
+same path tracer as a still whenever WebGPU is available.
 
 ## Check a local geometry recording
 

@@ -2,7 +2,16 @@
 // WebGPU shader and check the full set of triangles, even coincident ones.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildStudioScene } from "../src/studio-worker.js";
+import { buildBank } from "../src/studio-worker.js";
+import { instanceTree, layoutFor, writePose } from "../src/studio-index.js";
+import { inspect } from "./trace-layout.js";
+import { assemblyPose } from "../src/studio.js";
+
+const empty={points:0,triangles:0,bounds:0,times:0};
+function build(parts,limit=1<<24) {
+  const {roots,chunks}=buildBank({range:[0,1],groups:[{body:0,parts}]},empty,limit);
+  return {roots,...chunks[0].arrays};
+}
 
 function part(n, shift = 0, spacing = (k) => k) {
   const positions = new Float32Array(9 * n);
@@ -19,79 +28,82 @@ function part(n, shift = 0, spacing = (k) => k) {
     normals,
     indices,
     transform: [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, shift, 0, 0, 1],
-    rotation: [0, 1, 0, -1, 0, 0, 0, 0, 1],
-    local: [0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, shift, 0, 1],
-    albedo: [1, 0.5, 0.25, 0.25],
-    finish: [0, 0.375, 0.5, 1],
-    grain: [0, 1, 0],
   };
 }
 
-test("a moving instance keeps local grain, face data and optical properties", () => {
-  const a = part(1, 3);
-  const b = { ...part(1, 5), positions: a.positions, indices: a.indices };
-  const { points, materials, triangles } = buildStudioScene([a, b], [1, 0, -1, 8]);
-  assert.deepEqual([...points.slice(0, 3)], [0.25, 0, 0.125]);
-  assert.deepEqual([...points.slice(12, 15)], [0.5, 0, 0.125]);
-  // The fourth word is the octahedral encoding of the rotated normal +X.
-  assert.equal(new Uint32Array(points.buffer)[3],32767);
-  assert.deepEqual([...triangles.slice(0, 8)], [0, 1, 2, 0, 3, 4, 5, 1]);
-  assert.deepEqual([...a.indices], [0, 1, 2]);
-  assert.deepEqual([...materials.slice(24, 35)], [...b.albedo, ...b.finish, ...b.grain]);
-  for (let i = 0; i < 6; i++)
-    for (let d = 0; d < 3; d++) {
-      const m = Math.floor(i / 3) * 24 + 12 + 4 * d;
-      let local = materials[m + 3];
-      for (let k = 0; k < 3; k++) local += materials[m + k] * points[4 * i + k];
-      assert.equal(local, a.positions[3 * (i % 3) + d]);
+test("CAD copies share a local hierarchy while their world bounds move independently",()=>{
+  const a=part(1,3),b=part(1,5);
+  const frame=[1,0,-1,8];
+  const input={range:[0,1],groups:[{instances:[0,1],parts:[a]}]};
+  const {chunks,roots}=buildBank(input,layoutFor(2),1<<20);
+  assert.equal(chunks.length,1);
+  const {points,triangles}=chunks[0].arrays;
+  assert.deepEqual([...points.slice(0,3)],[0,0,0]);
+  assert.equal(new Uint32Array(points.buffer)[3],(-32767<<16)>>>0);
+  assert.deepEqual([...triangles],[0,1,2,0]);
+  assert.deepEqual([...a.indices],[0,1,2]);
+  const poses=new Float32Array(48),world=new Float32Array(64);
+  writePose(poses,0,assemblyPose(a.transform,frame));
+  writePose(poses,1,assemblyPose(b.transform,frame));
+  assert.equal(instanceTree(roots,poses,[1,1],world),3);
+  const links=new Uint32Array(world.buffer);
+  assert.equal(links[3],3);
+  assert.equal(links[11],0x80000000);
+  assert.equal(links[19],0x80000001);
+  assert.equal(links[15],links[23]);
+  assert(Math.abs(world[0]-.25)<1e-5&&Math.abs(world[4]-.5)<1e-5);
+  assert(Math.abs(world[2]-.125)<1e-5&&Math.abs(world[6]-.25)<1e-5);
+  poses[27]=-2;
+  assert.equal(instanceTree(roots,poses,[0,1],world),1);
+  assert.equal(links[3],0x80000001);
+  assert(Math.abs(world[0]+2)<1e-5);
+  assert.equal(instanceTree(roots,poses,[0,0],world),0);
+});
+
+test("unit and skewed instance bounds have valid stackless escape offsets",()=>{
+  const count=500;
+  const {roots}=buildBank({range:[0,1],groups:[{instances:Array.from({length:count},(_,i)=>i),parts:[part(1)]}]},layoutFor(count),1<<20);
+  const poses=new Float32Array(24*count),world=new Float32Array(32*count),visible=roots.map(r=>r.body%5!==4);
+  for(let i=0;i<count;i++)writePose(poses,i,[1,0,0,i%2?1.04**i:0, 0,1,0,0, 0,0,1,0]);
+  const end=instanceTree(roots,poses,visible,world),seen=[];
+  function check(i,parent){
+    const box=world.slice(8*i,8*i+8);
+    if(parent)for(let d=0;d<3;d++){
+      assert(parent[d]<=box[d]&&box[4+d]<=parent[4+d]);
     }
+    const link=new Uint32Array(box.buffer)[3];
+    if(link>=0x80000000){seen.push(link&0x7fffffff);return i+1;}
+    const stop=check(check(i+1,box),box);
+    assert.equal(stop,link);
+    return stop;
+  }
+  assert.equal(check(0),end);
+  assert.deepEqual(seen.sort((a,b)=>a-b),roots.filter(r=>visible[r.body]).map(r=>r.body));
 });
 
 test("packed BVH preserves every triangle with shared, coincident and highly skewed bounds", () => {
   const parts = [part(8193, 0, () => 0), part(2109, -2, (k) => k * k), part(2201, 2, (k) => 1.01 ** k)];
   const expected = parts.reduce((s, p) => s + p.indices.length / 3, 0);
-  const data = buildStudioScene(parts, [0, 0, 0, 100]);
+  const data=build(parts);
   const { points, bounds, triangles } = data;
-  const seen = new Set();
   assert.equal(points.length,expected*3*4);
   assert.equal(triangles.length,expected*4);
-  assert.equal(data.materials.length,parts.length*24);
+  assert.equal(data.times.length,0);
   assert.equal(bounds.length%8,0);
-  function visit(i, depth) {
-    assert.ok(depth <= 28);
-    const offset = 8 * i,
-      axis = bounds[offset + 3],
-      other = bounds[offset + 7];
-    if (axis >= 0) {
-      assert.ok(axis <= 2);
-      assert.equal(visit(i + 1, depth + 1), other);
-      return visit(other, depth + 1);
-    }
-    assert.ok(other >= 1 && other <= 6);
-    for (let t = 0; t < other; ++t) {
-      const j = 4 * (-1 - axis + t);
-      assert.ok(triangles[j + 3] < parts.length);
-      assert.ok(!seen.has(triangles[j]));
-      seen.add(triangles[j]);
-      for (let k = 0; k < 3; ++k)
-        for (let d = 0; d < 3; ++d) {
-          const p = points[4 * triangles[j + k] + d];
-          assert.ok(p >= bounds[offset + d] && p <= bounds[offset + 4 + d]);
-        }
-    }
-    return i + 1;
-  }
-  visit(0, 0);
-  assert.equal(seen.size, expected);
+  assert.equal(inspect(data,data.roots).length,expected);
+  const first=new Set();
+  for(let i=0;i<triangles.length;i+=4)first.add(triangles[i]);
+  assert.equal(first.size,expected);
 });
 
-test("bad geometry and over-budget inputs never reach a GPU texture", () => {
-  const frame = [0, 0, 0, 1];
-  const invalid = part(1);
-  invalid.indices[2] = 3;
-  assert.throws(() => buildStudioScene([invalid], frame), /triangle/);
-  assert.throws(() => buildStudioScene([part(1)], [0, 0, 0, 0]), /bounds/);
-  assert.throws(() => buildStudioScene([part(1, Infinity)], frame), /vertex/);
-  assert.throws(() => buildStudioScene(Array(1601).fill(part(1000)), frame), /budget/);
-  assert.equal(buildStudioScene([part(4096, 0, () => 1)], frame), null);
+test("bad geometry and over-budget inputs never reach a GPU buffer", () => {
+  const invalid=part(1);
+  invalid.indices[2]=3;
+  assert.throws(()=>build([invalid]),/vertex index/);
+  invalid.indices[2]=2;
+  invalid.positions[1]=Infinity;
+  assert.throws(()=>build([invalid]),/vertex/);
+  assert.throws(()=>build([part(1000)],4096),/budget/);
+  assert.throws(()=>build([part(4096,0,()=>1)]),/Overlapping/);
+  for(const n of [0,8001,-1,NaN,1.5])assert.throws(()=>layoutFor(n),/body count/);
 });
