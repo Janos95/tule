@@ -11,6 +11,8 @@ on:
       - "web/test/studio.mjs"
       - "web/src/replay*.js"
       - "web/test/replay.mjs"
+      - "web/package.json"
+      - "web/package-lock.json"
       - "skills/**"
       - "templates/project/AGENTS.md"
       - ".github/workflows/control.yml"
@@ -32,12 +34,16 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: control/package-lock.json
+          cache-dependency-path: |
+            control/package-lock.json
+            web/package-lock.json
       - run: npm ci --prefix control
       - name: Generate src/skills.gen.ts (wrangler does this before dev and deploy)
         run: node control/gen-skills.mjs
       - run: npx --prefix control tsc --noEmit -p control
       - name: Check dashboard, project views and sharing
         run: node --test control/test/*.mjs
+      - name: Install the viewer dependencies for the renderer tests
+        run: npm ci --prefix web --omit=dev --ignore-scripts
       - name: Check the browser renderer's scene data
         run: node --test web/test/*.mjs
