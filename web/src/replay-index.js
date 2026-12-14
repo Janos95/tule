@@ -56,6 +56,7 @@ export function changePlan(meta, clip, w, roots) {
   const n = Math.min(meta.window, meta.frames - first);
   if (n < 2 || n * (meta.bodies.length + roots.length) > 65536 || roots.some((r) => r.events === false)) return null;
   const edits = new Map();
+  const changed = new Uint8Array(n);
   const empty = () => new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
   function include(box, b) {
     for (let j = 0; j < 3; j++) {
@@ -76,6 +77,7 @@ export function changePlan(meta, clip, w, roots) {
       const moving = a !== b && (!a || !b || a.some((x, j) => x !== b[j]));
       const event = r.events?.get(t);
       if (!moving && !event) continue;
+      changed[i] = 1;
       let times = edits.get(r.body);
       if (!times) edits.set(r.body, (times = []));
       const box = (times[i] ??= empty());
@@ -102,8 +104,17 @@ export function changePlan(meta, clip, w, roots) {
   // fresh sample costs less than predicting the visible changes.
   if (edits.size > 64) return null;
   const future = [];
-  for (let i = 0; i < n - 1; i++) {
+  const fixed = new Float32Array(24);
+  let nextEdit = n;
+  for (let i = n - 1; i >= 0; i--) {
+    if (changed[i + 1]) nextEdit = i + 1;
     const last = Math.min(i + 16, n - 1);
+    // The whole scene stays still. Expire exactly before its next edit
+    // or at the buffer boundary, whichever comes first.
+    if (nextEdit > last) {
+      future[i] = { bounds: fixed, through: first + nextEdit - 1, any: false };
+      continue;
+    }
     const bounds = new Float32Array(24);
     let lane = 0;
     for (const times of edits.values()) {

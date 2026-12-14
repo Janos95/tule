@@ -435,6 +435,12 @@ fn behindGlass(prev:u32,color:vec3f)->u32 {
   let frame=u32(v.scene.x);
   if(cache && v.scene.w>.5 && pixels[idx].shade>=frame){return;}
   var valid=select(0u,u32(v.reuse.x),cache);
+  // Stagger renewals across 16 x 16 tiles. An entire image certified
+  // at once would otherwise cause a full-frame trace every 17 frames.
+  if(valid!=0u && v.reuse.y>.5) {
+    let phase=((gid.x>>4u)+7u*(gid.y>>4u))%17u;
+    valid=min(valid,frame+(phase+17u-frame%17u)%17u);
+  }
   let sample=u32(v.sample.x);
   let eps=.0018*v.center.w;
   let far=v.eye.w;

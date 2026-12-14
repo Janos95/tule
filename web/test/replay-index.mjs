@@ -198,8 +198,28 @@ test("reuse bounds include disappearing faces, replacements and the exact last f
   assert(future[2].bounds[12] >= 5);
   assert.equal(future[5].any, false);
   assert.equal(future[8].through, 19);
-  assert.equal(future[9], undefined);
+  assert.equal(future[9].through, 19);
+  assert.equal(future[9].any, false);
+  assert.equal(future[10], undefined);
   assert.equal(changePlan(m, null, 1, [{ ...roots[0], events: false }]), null);
+});
+
+test("a static interval reuses samples exactly until the next change or window boundary", () => {
+  const m = { ...meta, window: 100, bodies: [{}] };
+  const frameBounds = Float32Array.of(-1, -1, -1, 0, 1, 1, 1, 0);
+  const roots = [{ body: 0, box: frameBounds, events: new Map([[150, frameBounds]]) }];
+  const { first, future } = changePlan(m, null, 1, roots);
+  assert.equal(first, 100);
+  assert.equal(future[0].through, 149);
+  assert.equal(future[33].any, false);
+  assert.equal(future[33].through, 149);
+  assert.equal(future[34].any, true);
+  assert.equal(future[34].through, 150);
+  assert.equal(future[49].any, true);
+  assert.equal(future[50].any, false);
+  assert.equal(future[50].through, 199);
+  assert.equal(future[99].through, 199);
+  assert.equal(future.length, 100);
 });
 
 test("a moving or hidden body's old and new world extents are both invalidated", () => {

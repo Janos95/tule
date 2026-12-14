@@ -3,14 +3,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Matrix4, PerspectiveCamera, Vector3 } from "three";
 import { writePose } from "../src/studio-index.js";
-import { MotionBudget } from "../src/studio-path.js";
-import { StudioPath, StudioFrame, autoSamples, traceFrame, STUDIO_SAMPLES } from "../src/studio-path.js";
+import { MotionBudget, StudioPath, StudioFrame, autoSamples, traceFrame, STUDIO_SAMPLES } from "../src/studio-path.js";
 
 const base = [0, -1, 0, 10, 1, 0, 0, -3, 0, 0, 1, 2];
 const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
 test("motion adapts to sustained GPU load, ignores spikes and respects viewport limits", () => {
   const budget = new MotionBudget();
   for (const cost of [13, 14, 200, 12, 14]) budget.observe(cost);
+  assert.deepEqual(budget.size(1920, 1080), [960, 540]);
+  for (const cost of [16.9, 17.5, 17, 18.1, 18.7, 17.7, 13]) budget.observe(cost);
   assert.deepEqual(budget.size(1920, 1080), [960, 540]);
   for (let i = 0; i < 20; i++) budget.observe(30);
   assert.deepEqual(budget.size(1920, 1080), [512, 288]);
@@ -239,4 +240,52 @@ test("a motion sample is reusable only across forward frames in the same camera,
   stub.params[19] = 1;
   advance(9, 640);
   assert.deepEqual(events, [0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0]);
+});
+
+test("an unchanged hold preserves the presentation without charging copies to the GPU budget", async () => {
+  let draws = 0,
+    copies = 0,
+    times = 0;
+  const stub = {
+    params: new Float32Array(68),
+    set: {},
+    image: {},
+    bounces: 5,
+    denoise: true,
+    inFlight: 0,
+    device: { queue: { onSubmittedWorkDone: () => Promise.resolve() } },
+    motion: {
+      observe() {
+        times++;
+      },
+    },
+    draw() {
+      draws++;
+    },
+    present() {
+      copies++;
+    },
+  };
+  const region = { bounds: new Float32Array(24), through: 46, any: false };
+  const visit = (frame, plan = region) => {
+    stub.params[40] = frame;
+    StudioPath.prototype.moving.call(stub, plan);
+  };
+  visit(1);
+  visit(12);
+  visit(45);
+  visit(46);
+  assert.equal(draws, 1);
+  assert.equal(copies, 3);
+  visit(47, { ...region, any: true, through: 49 });
+  visit(48);
+  visit(20);
+  stub.denoise = false;
+  visit(21);
+  stub.params[0]++;
+  visit(22);
+  assert.equal(draws, 6);
+  await Promise.resolve();
+  assert.equal(times, draws);
+  assert.equal(stub.inFlight, 0);
 });

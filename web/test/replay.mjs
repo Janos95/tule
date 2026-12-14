@@ -29,6 +29,27 @@ test("waiting for a still distinguishes motion, completed rays and the ordinary 
   assert.equal(replay.settled(),false);
 });
 
+test("Play waits for the initial GPU frame before starting the replay clock", () => {
+  const renderer = { inFlight: 1 };
+  const shown = [];
+  const replay = Object.assign(Object.create(Replay.prototype), {
+    renderer, playing: true, t0: 0, frame: 0, wanted: 0, speed: 1, presented: true,
+    m: { frames: 60, fps: 60, window: 60, blocks: [[]], bodies: [] },
+    active: { w: 0, pages: [], motion: null }, orbit: { view() {} },
+    poses: [], kick() {}, update(t) { shown.push(t) }, notice() {},
+  });
+  renderer.render = () => {};
+  replay.draw(20);
+  replay.draw(120);
+  assert.equal(replay.t0, 0);
+  renderer.inFlight = 0;
+  replay.draw(137);
+  assert.equal(replay.t0, 137);
+  assert.equal(replay.wanted, 0);
+  replay.draw(154);
+  assert.deepEqual(shown, [1]);
+});
+
 test("a pending PNG does not capture a different seek or a later output", async (t) => {
   let finish,
     ready = false;

@@ -337,7 +337,10 @@ export class Replay {
   draw(now) {
     const {m,renderer:r}=this;
     if(this.closed||this.failure||!r||!m||this.switching)return;
-    if(r.inFlight>=2){this.kick();return;}
+    // The first GPU submission can still be compiling or uploading.
+    // Start the playback clock after that frame, so an immediate Play
+    // does not consume the opening samples while the GPU is occupied.
+    if(r.inFlight>=2||(this.playing&&!this.t0&&r.inFlight)){this.kick();return;}
     if(this.playing&&!this.waiting){
       if(!this.t0){this.t0=now;this.start=this.wanted;}
       // RAF timestamps are quantized, e.g. 16.6, 16.7, 16.7 ms on a 60 Hz

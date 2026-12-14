@@ -147,8 +147,12 @@ export class MotionBudget {
     a.push(ms);
     if (a.length < 5) return;
     const typical = a.slice().sort((a, b) => a - b)[2];
-    if (typical > 17 || typical < 10) {
-      const factor = Math.max(0.5, Math.min(1.5, 13 / typical));
+    // Completion includes browser scheduling. On a 60 Hz display a
+    // short run of 17–19 ms fences can still finish one frame per tick.
+    // Leave headroom around that boundary to avoid a one-way drop in
+    // resolution as the GPU changes clock rates.
+    if (typical > 20 || typical < 11.5) {
+      const factor = Math.max(0.5, Math.min(1.5, 14 / typical));
       this.pixels = Math.max(512 * 288, Math.min(1380 * 776, this.pixels * factor));
       a.length = 0;
     } else a.shift();
@@ -360,10 +364,26 @@ export class StudioPath {
         prev.bounces === this.bounces &&
         view.every((x, i) => x === prev.view[i])
       );
+      // A hold is also common between operations and after a turntable
+      // stops. The entire resolved image is valid until the first edit.
+      // Feeding cheap copies to the resolution controller would predict
+      // an unrealistically large pixel budget for the next moving frame.
+      if (p[43] && prev.fixedUntil >= p[40] && prev.denoise === this.denoise && this.image) {
+        prev.frame = p[40];
+        this.present();
+        return;
+      }
       p.set(region.bounds, 44);
       p[36] = region.through;
       p[37] = +region.any;
-      this.previous = { view, set: this.set, frame: p[40], bounces: this.bounces };
+      this.previous = {
+        view,
+        set: this.set,
+        frame: p[40],
+        bounces: this.bounces,
+        denoise: this.denoise,
+        fixedUntil: region.any ? p[40] : region.through,
+      };
     } else {
       p[43] = 0;
       p[36] = 0;
